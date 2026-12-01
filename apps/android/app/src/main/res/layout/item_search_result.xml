@@ -22,17 +22,6 @@
         <ImageView android:id="@+id/btnPlayResult" android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:contentDescription="@string/reproducir"/>
-        <ImageView android:id="@+id/imgDownloadedResult" android:layout_width="24dp"
-            android:layout_height="24dp" android:layout_gravity="top|end"
-            android:layout_margin="3dp" android:padding="4dp"
-            android:background="@drawable/bg_download_badge"
-            android:src="@drawable/ic_downloaded_badge" android:visibility="gone"
-            android:contentDescription="@string/descargada"/>
-        <!-- Avance real de la descarga, compacto y en el mismo lugar de la marca de descargada -->
-        <cl.arichard.descargador.util.LoadingRingView android:id="@+id/progressDownloadResult"
-            android:layout_width="24dp" android:layout_height="24dp"
-            android:layout_gravity="top|end" android:layout_margin="3dp" android:padding="4dp"
-            android:background="@drawable/bg_download_badge"/>
     </FrameLayout>
 
     <LinearLayout
@@ -53,14 +42,47 @@
             android:maxLines="2"
             android:ellipsize="end"/>
 
-        <TextView
-            android:id="@+id/txtResultChannel"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp"
-            android:singleLine="true"/>
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <!-- Mismo lugar que en playlists: junto al subtítulo, sin tapar la portada -->
+            <FrameLayout
+                android:id="@+id/downloadMarkSlotResult"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_marginEnd="5dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/imgDownloadedResult"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@string/descargada"
+                    android:src="@drawable/ic_downloaded_badge"
+                    android:background="@drawable/bg_download_badge"
+                    app:tint="?attr/colorPrimary"
+                    android:visibility="gone"/>
+
+                <cl.arichard.descargador.util.LoadingRingView
+                    android:id="@+id/progressDownloadResult"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"/>
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/txtResultChannel"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp"
+                android:singleLine="true"
+                android:ellipsize="end"/>
+        </LinearLayout>
     </LinearLayout>
 
     <ImageView android:id="@+id/btnFavoriteResult" android:layout_width="38dp"

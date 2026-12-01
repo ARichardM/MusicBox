@@ -102,9 +102,13 @@ Item {
     function signature(values) {
         return values && values.length ? values.length + ":" + values[0] + ":" + values[values.length >> 1] + ":" + values[values.length - 1] : ""
     }
+    function barCount() {
+        return Math.max(60, Math.min(360, Math.round(width / 3.4)))
+    }
     function needsPaint() {
         var span = Math.max(.0001, viewEnd - viewStart)
-        var state = { col: Math.floor((progressFraction() - viewStart) / span * cols + .5), zoom: zoom, alpha: waveAlpha,
+        var count = barCount()
+        var state = { col: Math.floor((progressFraction() - viewStart) / span * count + .5), zoom: zoom, alpha: waveAlpha,
                       zone: zoneShown, width: width, height: height, mixing: mixing, ink: ink.toString(),
                       accent: accent.toString(), tail: signature(wave && wave.tail), head: signature(nextWave && nextWave.head) }
         var last = painted, changed = morph < 1
@@ -146,7 +150,8 @@ Item {
             root.updateView()
             var v0 = root.viewStart, v1 = root.viewEnd
             var centre = height / 2, maxHalf = Math.max(2, Math.min(centre - 1, 14))
-            var pitch = width / root.cols, barW = Math.max(1.3, pitch * .6)
+            var count = root.barCount()
+            var pitch = width / count, barW = Math.max(1.3, Math.min(2.2, pitch * .58))
             var certainty = (.74 + .26 * root.realness) * root.waveAlpha
             var zoneStart = endFraction - zone
             var tail = root.wave && root.wave.tail ? root.wave.tail : null
@@ -166,8 +171,8 @@ Item {
                 var index = (timeMs - (end - root.fineSeconds * 1000)) / (root.fineSeconds * 1000) * tail.length
                 return tail[Math.max(0, Math.min(tail.length - 1, Math.floor(index)))]
             }
-            for (var i = 0; i < root.cols; i++) {
-                var f = v0 + (i + .5) / root.cols * (v1 - v0), x = pitch * (i + .5), played = f <= progress
+            for (var i = 0; i < count; i++) {
+                var f = v0 + (i + .5) / count * (v1 - v0), x = pitch * (i + .5), played = f <= progress
                 var pos = Math.max(0, Math.min(1, f)) * root.cols - .5
                 var i0 = Math.max(0, Math.min(root.cols - 1, Math.floor(pos))), i1 = Math.min(root.cols - 1, i0 + 1), kk = Math.max(0, Math.min(1, pos - Math.floor(pos)))
                 var level = root.display[i0] + (root.display[i1] - root.display[i0]) * kk

@@ -457,8 +457,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (state.currentTrack) openTrackContextMenu(e, state.currentTrack);
   }, 'control-btn mini-more more-btn');
   document.querySelector('.player-controls').append(miniMore);
+  let lastCompactNav = null;
   const updateMobile = () => {
-    nav.querySelector('.nav-label').textContent = matchMedia('(max-width:680px), (pointer:coarse) and (max-height:600px)').matches ? 'Música' : 'Mi música';
+    const compact = matchMedia('(max-width:680px), (pointer:coarse) and (max-height:600px)').matches;
+    if (compact !== lastCompactNav) {
+      lastCompactNav = compact;
+      nav.querySelector('.nav-label').textContent = compact ? 'Música' : 'Mi música';
+    }
     document.body.classList.toggle('has-track', !!state.currentTrack);
     if (!document.body.classList.contains('player-expanded')) document.body.classList.remove('cover-zoom');
     const main = document.getElementById('main-content');
@@ -475,7 +480,19 @@ document.addEventListener('DOMContentLoaded', () => {
   updateMobile();
   let touchStart = null;
   const cover = document.querySelector('.now-playing-cover-wrap');
-  document.querySelector('.player-center').before(document.getElementById('lyrics-drawer'));
+  const lyricsDrawer = document.getElementById('lyrics-drawer');
+  const lyricsHome = document.querySelector('.main-view-wrap');
+  const syncLyricsHost = () => {
+    if (!lyricsDrawer || !lyricsHome) return;
+    const expanded = document.body.classList.contains('player-expanded');
+    const playerCenter = document.querySelector('.player-center');
+    if (expanded) {
+      if (playerCenter && lyricsDrawer.parentElement !== playerCenter.parentElement) playerCenter.before(lyricsDrawer);
+    } else if (lyricsDrawer.parentElement !== lyricsHome) {
+      lyricsHome.append(lyricsDrawer);
+    }
+  };
+  syncLyricsHost();
   const slot = document.createElement('div'); slot.style.display = 'contents'; cover.before(slot); slot.append(cover);
   let coverRest = null, coverAnimation = null, zoomed = false;
   const coverFrame = () => {
@@ -548,6 +565,7 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   // El zoom elegido se recuerda: al abrir de nuevo el reproductor grande vuelve como se dejó.
   new MutationObserver(()=>{
+    syncLyricsHost();
     const expanded=document.body.classList.contains('player-expanded');
     if(expanded&&localStorage.getItem('musicbox_lyrics_open')!=='0'&&modeLyricsReady&&!state.lyricsOpen){
       state.lyricsOpen=true;
@@ -707,7 +725,8 @@ async function importPlaylistDialog() {
 // The dictionary is shared with desktop; dynamic DOM is translated when it renders.
 function applyLanguage() {
   const language = state.language === 'auto' ? navigator.language.slice(0, 2) : state.language;
-  document.documentElement.lang = language === 'en' ? 'en' : 'es';
+  const nextLang = language === 'en' ? 'en' : 'es';
+  if (document.documentElement.lang !== nextLang) document.documentElement.lang = nextLang;
   document.querySelectorAll('[data-lang]').forEach(button=>button.classList.toggle('active',button.dataset.lang===state.language));
   if (window.musicboxTranslate) window.musicboxTranslate(document.body, language);
 }

@@ -319,9 +319,10 @@ let streamRetried = false;
 let wantsPlayback = false;
 
 // Si YouTube bloquea al servidor, el audio en línea pasa al reproductor oficial de YouTube en el navegador
-// (<yt-media>, ytmedia.js). Se recuerda un rato para no esperar al servidor en cada canción.
-const SERVER_STREAM_RETRY_MS = 10 * 60 * 1000;
+// (<yt-media>, ytmedia.js). Se recuerda durante la sesión para no provocar 503 repetidos en medio de una playlist.
+const SERVER_STREAM_RETRY_MS = 6 * 60 * 60 * 1000;
 let serverStreamBlockedUntil = 0;
+let consecutivePlaybackErrors = 0;
 let nativeEngine = audio;
 let youtubeEngine = null;
 const serverStreamBlocked = () => Date.now() < serverStreamBlockedUntil;
@@ -817,7 +818,7 @@ function initBrandMarkCanvas(canvasId, markId) {
     });
     brandMarkEl.addEventListener("mouseleave", () => {
       brandIsHovered = false;
-      if (!state.isPlaying) stopBrandAnimation();
+      stopBrandAnimation();
     });
   }
 
@@ -826,11 +827,8 @@ function initBrandMarkCanvas(canvasId, markId) {
 
 function setBrandMarkAnimated(animated) {
   brandIsAnimated = animated;
-  const brandMarkEl = document.getElementById("brand-mark");
-  if (brandMarkEl) {
-    brandMarkEl.classList.toggle("animated", animated);
-  }
-  if (animated || brandIsHovered) {
+  // En escritorio el logo del panel lateral solo anima su onda al pasar el cursor, sin brillo fijo.
+  if (brandIsHovered) {
     startBrandAnimation();
   } else {
     stopBrandAnimation();
@@ -1034,6 +1032,7 @@ function setupAudioListeners() {
 
   audio.addEventListener("playing", event => {
     if (event.currentTarget !== audio) return;
+    consecutivePlaybackErrors = 0;
     state.isPlaying = true;
     updatePlayPauseButton();
     setBrandMarkAnimated(true);
@@ -1096,8 +1095,16 @@ function setupAudioListeners() {
     // El reintento también falló (p. ej. YouTube bloquea la IP del servidor): se sigue con el reproductor de YouTube.
     if (!audio.isYouTube && !state.isOfflinePlayback && source && navigator.onLine
         && playWithYouTube(audio.currentTime || 0, wantsPlayback)) return;
+    if (wantsPlayback && navigator.onLine && state.queue.length > 1 && consecutivePlaybackErrors < 3) {
+      consecutivePlaybackErrors++;
+      showToast(audio.error?.permanent
+        ? "Esta canción ya no está disponible en YouTube (privada o eliminada). Pasando a la siguiente..."
+        : "Canción no disponible, pasando a la siguiente...");
+      setTimeout(() => { if (wantsPlayback) playNext(); }, 350);
+      return;
+    }
     showToast(navigator.onLine ? "No se pudo abrir el audio. Pulsa Reproducir para reintentar o Siguiente para continuar."
-      : "Sin conexión. Las canciones descargadas siguen disponibles.",{kind:'error',retry:()=>playTrack(state.currentTrack,true)});
+      : "Sin conexión. Las canciones descargadas siguen disponibles.",{kind:'error',retry:()=>{consecutivePlaybackErrors=0;playTrack(state.currentTrack,true);}});
   });
 }
 
@@ -2499,14 +2506,25 @@ function updateProgress(current, duration) {
   if (typeof outgoingAudio !== 'undefined' && outgoingAudio && Number.isFinite(outgoingAudio.duration)) {
     current = outgoingAudio.currentTime; duration = outgoingAudio.duration;
   }
-  document.getElementById("current-time").textContent = formatDuration(current);
-  document.getElementById('progress-wrap').setAttribute('aria-valuemax', duration || 0);
-  document.getElementById('progress-wrap').setAttribute('aria-valuenow', Math.round(current));
+  const currentText = formatDuration(current);
+  const currentEl = document.getElementById("current-time");
+  if (currentEl && currentEl.textContent !== currentText) currentEl.textContent = currentText;
+  const wrap = document.getElementById('progress-wrap');
+  const maxVal = String(duration || 0);
+  const nowVal = String(Math.round(current));
+  if (wrap) {
+    if (wrap.getAttribute('aria-valuemax') !== maxVal) wrap.setAttribute('aria-valuemax', maxVal);
+    if (wrap.getAttribute('aria-valuenow') !== nowVal) wrap.setAttribute('aria-valuenow', nowVal);
+  }
+  const fill = document.getElementById("progress-fill");
   if (duration > 0) {
-    document.getElementById("total-time").textContent = formatDuration(duration);
+    const totalText = formatDuration(duration);
+    const totalEl = document.getElementById("total-time");
+    if (totalEl && totalEl.textContent !== totalText) totalEl.textContent = totalText;
     const percent = Number.isFinite(current) ? Math.max(0, Math.min(100, (current / duration) * 100)) : 0;
-    document.getElementById("progress-fill").style.width = `${percent}%`;
-  } else document.getElementById('progress-fill').style.width = '0%';
+    const widthVal = `${percent}%`;
+    if (fill && fill.style.width !== widthVal) fill.style.width = widthVal;
+  } else if (fill && fill.style.width !== '0%') fill.style.width = '0%';
 }
 
 /** La insignia "Offline" se retiró del reproductor: la fuente de reproducción no es información que el usuario necesite. */

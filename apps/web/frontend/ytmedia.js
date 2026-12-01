@@ -243,7 +243,14 @@
     _fail(code) {
       clearInterval(this._ticker);
       this._paused = true;
-      this._error = { code, message: 'YouTube no pudo reproducir este contenido' };
+      const permanent = code === 100 || EMBED_BLOCKED.has(code);
+      this._error = {
+        code,
+        permanent,
+        message: permanent
+          ? 'Esta canción ya no está disponible en YouTube (privada o eliminada).'
+          : 'YouTube no pudo reproducir este contenido'
+      };
       this._emit('error');
     }
   }

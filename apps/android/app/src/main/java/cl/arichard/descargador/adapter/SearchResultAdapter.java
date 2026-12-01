@@ -64,9 +64,11 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
     }
 
     public void setDownloadedTitles(Set<String> titles) {
-        if (downloadedTitles.equals(titles == null ? java.util.Collections.emptySet() : titles)) return;
+        Set<String> clean = new HashSet<>();
+        if (titles != null) for (String t : titles) if (t != null && !t.isEmpty()) clean.add(t);
+        if (downloadedTitles.equals(clean)) return;
         downloadedTitles.clear();
-        if (titles != null) downloadedTitles.addAll(titles);
+        downloadedTitles.addAll(clean);
         notifyDataSetChanged();
     }
 
@@ -111,8 +113,11 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
     }
 
     private String normalize(String value) {
-        return value == null ? "" : java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "").replaceAll("[^a-zA-Z0-9]", "").toLowerCase(java.util.Locale.ROOT);
+        if (value == null) return "";
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replaceAll("[^\\p{L}\\p{N}]", "")
+                .toLowerCase(java.util.Locale.ROOT);
     }
 
     public void setResults(List<SearchResult> newResults) {
@@ -203,7 +208,8 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
         ImageLoader.getInstance().load(item.getThumbnailUrl(), holder.imgThumbnail);
 
         boolean isDownloading = downloadingIds.contains(item.getId());
-        boolean isDownloaded = downloadedIds.contains(item.getId()) || downloadedTitles.contains(normalize(item.getTitle()));
+        String normalizedTitle = normalize(item.getTitle());
+        boolean isDownloaded = downloadedIds.contains(item.getId()) || (!normalizedTitle.isEmpty() && downloadedTitles.contains(normalizedTitle));
 
         holder.imgDownloaded.animate().cancel();
         holder.imgDownloaded.setRotation(0f);
@@ -226,6 +232,9 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
             } else {
                 holder.imgDownloaded.setVisibility(View.GONE);
             }
+        }
+        if (holder.downloadMarkSlot != null) {
+            holder.downloadMarkSlot.setVisibility(isDownloading || isDownloaded ? View.VISIBLE : View.GONE);
         }
         boolean favorite = PlaylistManager.getInstance(context).isOnlineTrackInPlaylist("Favoritos", item.getId());
         holder.btnFavorite.setImageResource(favorite ? R.drawable.ic_favorite_filled : R.drawable.ic_favorite);
@@ -305,11 +314,12 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
         ImageView btnPlay, btnFavorite, imgDownloaded;
         cl.arichard.descargador.util.LoadingRingView progressDownload;
 
-        View thumbFrame;
+        View thumbFrame, downloadMarkSlot;
 
         public ViewHolder(@NonNull View itemView) {
             super(itemView);
             thumbFrame = itemView.findViewById(R.id.thumbFrame);
+            downloadMarkSlot = itemView.findViewById(R.id.downloadMarkSlotResult);
             // Esquinas redondeadas del marco de la portada (recorta también la marca de descarga y el botón).
             final float radius = 10 * itemView.getResources().getDisplayMetrics().density;
             thumbFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {

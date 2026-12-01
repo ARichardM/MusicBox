@@ -1,5 +1,28 @@
 # Historial de versiones
 
+## 2.4.11 — 1 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **Barra de progreso con ondas proporcionada en pantallas grandes:** la cantidad de barras se adapta al ancho disponible y el grosor tiene tope en tablets, modo horizontal, Web y Windows, evitando cápsulas gruesas y separadas.
+- **Manejo claro de canciones eliminadas o privadas en YouTube:** si una pista ya está descargada localmente se reproduce desde el archivo sin depender de YouTube; si es online y YouTube devuelve video privado o eliminado, se evita reintentar en vano, se muestra un aviso claro y la cola pasa automáticamente a la siguiente canción.
+
+### Web
+
+- **Fin del parpadeo en la interfaz:** se eliminó la tormenta de mutaciones DOM cada 250 ms causada por `updateProgress` e `i18n.js`, se acotó `view-transition-name` solo a la transición del reproductor y se cachearon lecturas de estilo.
+- **Crossfade deshabilitado en la web** (sin controles ni carga en segundo plano y sin alterar la preferencia sincronizada de Android y Windows).
+- **Letras fluidas al contraer el reproductor grande:** el panel de letras vuelve limpiamente a su contenedor principal sin quedarse atrapado ni recortado en la barra inferior.
+- **Selector de artistas con búsqueda y retratos circulares** (responsivo en escritorio y móvil), igual al de Windows.
+- **Logo lateral igual al de escritorio:** sin brillo fijo; la onda solo se anima al pasar el cursor.
+
+### Android
+
+- **Flujo de compartir desde Shazam y pestaña inicial corregidos:** al abrir una búsqueda compartida se oculta de inmediato el esqueleto de carga de Inicio y se conserva la pestaña Home sin saltar automáticamente a Música.
+- **Sin falsos positivos ni canciones repetidas en títulos no latinos (japonés, etc.):** la normalización conserva letras y números Unicode y nunca empareja claves vacías, evitando marcas falsas de descarga y reemplazos duplicados en la cola.
+- **Ícono de descargada en búsqueda alineado con las playlists:** se muestra junto al subtítulo sin tapar la portada.
+- **Gestos del reproductor más responsivos:** swipe de subida en el minirreproductor y swipe de bajada en el reproductor grande con `VelocityTracker`, tolerancia a diagonales naturales y cancelación limpia de animaciones previas.
+- Versión de aplicación `2.4.11` (`versionCode 29`).
+
 ## 2.4.10 — 22 de noviembre de 2026
 
 ### Android

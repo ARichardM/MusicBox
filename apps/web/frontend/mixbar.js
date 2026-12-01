@@ -10,8 +10,8 @@
   const memory = new Map(), pending = new Map();
   const failed = new Set();
 
-  function barEnabled() { return localStorage.getItem('musicbox_crossfade_bar') !== '0'; }
-  function wanted() { return state.crossfadeSeconds > 0 && barEnabled(); }
+  function barEnabled() { return false; }
+  function wanted() { return false; }
 
   /* ---------- Almacenamiento (memoria + IndexedDB) ---------- */
   let dbPromise = null;
@@ -193,6 +193,7 @@
       this.waveAlpha = 0; this.zoneShown = 0; this.zoom = 0; this.mixFraming = null;
       this.envelope = null; this.nextEnvelope = null;
       this.size = { w: 0, h: 0, dpr: 1 };
+      this.cleared = true; this.themeKey = ''; this.accentColor = '#ff7a1a';
       new ResizeObserver(() => this.resize()).observe(wrap);
       this.last = performance.now();
       requestAnimationFrame((t) => this.frame(t));
@@ -239,14 +240,19 @@
     frame(now) {
       const dt = Math.min(64, now - this.last); this.last = now;
       const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const on = wanted() && audio.hasAttribute('src') && !state.videoDockOpen;
+      const on = wanted() && audio.hasAttribute('src') && !audio.isYouTube && !state.videoDockOpen;
       const media = (typeof outgoingAudio !== 'undefined' && outgoingAudio) ? outgoingAudio : audio;
       const mixing = typeof outgoingAudio !== 'undefined' && !!outgoingAudio;
       const approach = (current, target, ms) => reduced ? target : current + Math.sign(target - current) * Math.min(Math.abs(target - current), dt / ms);
       this.waveAlpha = approach(this.waveAlpha, on ? 1 : 0, 460);
       this.wrap.classList.toggle('wave-on', this.waveAlpha > .01);
-      if (this.waveAlpha > .005) this.draw(media, mixing, approach);
-      else this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      if (this.waveAlpha > .005) {
+        this.cleared = false;
+        this.draw(media, mixing, approach);
+      } else if (!this.cleared) {
+        this.cleared = true;
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      }
       requestAnimationFrame((t) => this.frame(t));
     }
     draw(media, mixing, approach) {
@@ -293,11 +299,18 @@
       this.view = { v0, v1, duration };
       const progress = duration ? Math.max(0, Math.min(1, media.currentTime / duration)) : 0;
       const centre = h / 2, maxHalf = Math.max(2, Math.min(centre - 1, 13));
-      const pitch = w / COLS, barWidth = Math.max(1.3, pitch * .6);
+      const drawCols = Math.max(60, Math.min(360, Math.round(w / 3.4)));
+      const pitch = w / drawCols, barWidth = Math.max(1.3, Math.min(2.2, pitch * .58));
       const certainty = (.74 + .26 * this.realness) * this.waveAlpha;
       const zoneStartFraction = endFraction - this.zoneShown;
-      const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ff7a1a';
-      const dark = document.documentElement.dataset.theme === 'light';
+      const rootEl = document.documentElement;
+      const themeKey = `${rootEl.dataset.theme || ''}:${rootEl.dataset.accent || ''}`;
+      if (themeKey !== this.themeKey) {
+        this.themeKey = themeKey;
+        this.accentColor = getComputedStyle(rootEl).getPropertyValue('--accent').trim() || '#ff7a1a';
+      }
+      const accent = this.accentColor;
+      const dark = rootEl.dataset.theme === 'light';
       const ink = dark ? '0,0,0' : '255,255,255';
       const roundBar = (x, half, width, fill) => {
         ctx.fillStyle = fill;
@@ -305,8 +318,8 @@
         if (ctx.roundRect) ctx.roundRect(x - width / 2, centre - half, width, half * 2, width / 2); else ctx.rect(x - width / 2, centre - half, width, half * 2);
         ctx.fill();
       };
-      for (let i = 0; i < COLS; i++) {
-        const f = v0 + (i + .5) / COLS * (v1 - v0);
+      for (let i = 0; i < drawCols; i++) {
+        const f = v0 + (i + .5) / drawCols * (v1 - v0);
         const x = pitch * (i + .5);
         const played = f <= progress;
         let height = this.sampleBase(f);
@@ -333,11 +346,7 @@
   }
 
   function init() {
-    const wrap = document.getElementById('progress-wrap');
-    if (!wrap || wrap.dataset.mixbar) return;
-    wrap.dataset.mixbar = '1';
-    window.mixBar = new MixBar(wrap);
-    setInterval(() => MixEnv.warm(), 1500);
+    // Crossfade y barra de relieve deshabilitados en la web.
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

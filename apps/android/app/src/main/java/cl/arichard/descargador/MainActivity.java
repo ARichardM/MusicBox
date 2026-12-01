@@ -261,7 +261,8 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
             updateLibraryCounter();
         }
         restoreLibraryPosition();
-        if (!search) switchTab(false);
+        boolean hasSearchQuery = inputSearch != null && !inputSearch.getText().toString().trim().isEmpty();
+        if (!search && !hasSearchQuery) switchTab(false);
     }
 
     // Mini Player
@@ -1664,6 +1665,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
     /** Canciones, videos y artistas salen del catálogo de YouTube Music, como en la app de escritorio. */
     private void performYoutubeSearch(String query) {
+        hideHomeSkeleton();
         findViewById(R.id.searchFilterRow).setVisibility(View.VISIBLE);
         searchFiltered(query, true);
     }
@@ -1838,11 +1840,22 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
     private void refreshDownloadedBadges() {
         if (searchResultAdapter == null) return;
+        PlaylistManager pm = PlaylistManager.getInstance(this);
         Set<String> ids = new HashSet<>();
-        for (String key : getSharedPreferences("downloaded_videos", MODE_PRIVATE).getAll().keySet()) ids.add(key);
+        for (Song song : allSongs) {
+            if (!song.isOnline() && song.getPath() != null && new File(song.getPath()).exists()) {
+                String id = pm.videoIdFor(song.getPath());
+                if (id != null && !id.isEmpty()) ids.add(id);
+            }
+        }
         searchResultAdapter.setDownloadedIds(ids);
         Set<String> titles = new HashSet<>();
-        for (Song song : allSongs) titles.add(titleKey(song.getTitle()));
+        for (Song song : allSongs) {
+            if (!song.isOnline() && song.getPath() != null && new File(song.getPath()).exists()) {
+                String key = titleKey(song.getTitle());
+                if (!key.isEmpty()) titles.add(key);
+            }
+        }
         searchResultAdapter.setDownloadedTitles(titles);
     }
 
@@ -2991,8 +3004,11 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     }
 
     private static String titleKey(String title) {
-        return java.text.Normalizer.normalize(title == null ? "" : title, java.text.Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "").replaceAll("[^a-zA-Z0-9]", "").toLowerCase(java.util.Locale.ROOT);
+        if (title == null) return "";
+        return java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replaceAll("[^\\p{L}\\p{N}]", "")
+                .toLowerCase(java.util.Locale.ROOT);
     }
 
     /** Tracks that are neither saved on this device nor being fetched right now. */
@@ -3000,17 +3016,23 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         SharedPreferences saved = getSharedPreferences("downloaded_videos", MODE_PRIVATE);
         Set<String> localTitles = new HashSet<>();
         for (Song song : allSongs) {
-            String key = titleKey(song.getTitle());
-            if (!key.isEmpty()) localTitles.add(key);
+            if (!song.isOnline() && song.getPath() != null && new File(song.getPath()).exists()) {
+                String key = titleKey(song.getTitle());
+                if (!key.isEmpty()) localTitles.add(key);
+            }
         }
+        PlaylistManager pm = PlaylistManager.getInstance(this);
         List<SearchResult> missing = new ArrayList<>();
         for (SearchResult track : candidates) {
-            if (saved.getBoolean(track.getId(), false) || PlaylistManager.getInstance(this).hasLocalCopy(track.getId())) continue;
-            if (localTitles.contains(titleKey(track.getTitle()))) {
+            if (pm.hasLocalCopy(track.getId())) continue;
+            String key = titleKey(track.getTitle());
+            if (!key.isEmpty() && localTitles.contains(key)) {
                 // The file is already here (for example from an older version): remember it instead of downloading it again.
                 saved.edit().putBoolean(track.getId(), true).apply();
                 continue;
             }
+            // Limpiar posibles falsos positivos antiguos en downloaded_videos si el archivo ya no existe.
+            if (saved.getBoolean(track.getId(), false)) saved.edit().remove(track.getId()).apply();
             if (!activeDownloadingVideoIds.contains(track.getId())) missing.add(track);
         }
         return missing;
@@ -3072,7 +3094,10 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         String type = intent.getType();
 
         if (intent.getBooleanExtra(cl.arichard.descargador.util.SharedSongSearch.EXTRA_SEARCH, false)) {
+            hideHomeSkeleton();
             switchTab(true);
+            // Evitar que el escaneo inicial restaure la pestaña "Música" encima de la búsqueda compartida.
+            libraryPrefs().edit().putBoolean("search_tab", true).apply();
             inputSearch.clearFocus();
             String query = intent.getStringExtra(Intent.EXTRA_TEXT);
             inputSearch.setText(query == null ? "" : query);
@@ -3087,6 +3112,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(type)) {
             String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
             if (sharedText != null && !sharedText.trim().isEmpty()) {
+                hideHomeSkeleton();
                 switchTab(true);
                 // El escaneo inicial puede restaurar la navegación después de recibir el texto compartido.
                 libraryPrefs().edit().putBoolean("search_tab", true).apply();

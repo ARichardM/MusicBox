@@ -210,7 +210,8 @@ public class WaveSeekBar extends AppCompatSeekBar {
         float left = getPaddingLeft() + (interactive ? 4 * density : 0), right = getWidth() - getPaddingRight() - (interactive ? 4 * density : 0);
         float width = right - left, centre = getHeight() / 2f;
         float maxHalf = interactive ? Math.max(2 * density, centre - 2 * density) : Math.max(2 * density, Math.min(centre - 3 * density, 12 * density));
-        float pitch = width / COLS, barWidth = Math.max(1.3f * density, pitch * .6f);
+        int drawCols = Math.max(60, Math.min(360, Math.round(width / (3.2f * density))));
+        float pitch = width / drawCols, barWidth = Math.max(1.3f * density, Math.min(2.2f * density, pitch * .58f));
         float progress = smoothProgress(), duration = Math.max(1, getMax());
         int accent = AccentColors.getColor(getContext(), R.color.accent);
         float zoneStartFraction = endFraction - zoneShown;
@@ -219,8 +220,8 @@ public class WaveSeekBar extends AppCompatSeekBar {
         float v0 = zoom * zoomStart, v1 = 1f + (zoomEnd - 1f) * zoom;
         float certainty = .74f + .26f * realness;
         paint.setStyle(Paint.Style.FILL);
-        for (int i = 0; i < COLS; i++) {
-            float f = v0 + (i + .5f) / COLS * (v1 - v0);
+        for (int i = 0; i < drawCols; i++) {
+            float f = v0 + (i + .5f) / drawCols * (v1 - v0);
             float x = left + pitch * (i + .5f);
             boolean played = f <= progress;
             float height = sampleBase(f);

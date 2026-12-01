@@ -1142,7 +1142,10 @@ public class PlayerManager {
         prepared = false;
         releasePlayer();
         boolean offline = online && context instanceof DescargadorApp && !((DescargadorApp) context).hasNetwork();
-        if (online && currentSong != null && playWhenReady && !offline && playbackRecoveryAttempts < MAX_RECOVERY_ATTEMPTS) {
+        String errText = error == null || error.getMessage() == null ? "" : error.getMessage().toLowerCase(java.util.Locale.ROOT);
+        boolean permanentUnavailable = online && (errText.contains("private video") || errText.contains("video unavailable")
+                || errText.contains("has been removed") || errText.contains("no longer available") || errText.contains("terminated"));
+        if (online && currentSong != null && playWhenReady && !offline && !permanentUnavailable && playbackRecoveryAttempts < MAX_RECOVERY_ATTEMPTS) {
             playbackRecoveryAttempts++;
             final int backoff = 500 * playbackRecoveryAttempts;
             resumePosition = position;
@@ -1168,6 +1171,8 @@ public class PlayerManager {
         if (!online) message = cl.arichard.descargador.util.Tr.t("No se pudo abrir el archivo de música.");
         else if (offline)
             message = cl.arichard.descargador.util.Tr.t("Sin conexión a internet. Revisa Wi-Fi o datos móviles.");
+        else if (permanentUnavailable)
+            message = cl.arichard.descargador.util.Tr.t("Esta canción ya no está disponible en YouTube (privada o eliminada).");
         else message = cl.arichard.descargador.util.Tr.t("No pudimos reproducir esta canción. YouTube rechazó temporalmente el audio.");
         for (PlaybackListener l : new ArrayList<>(listeners)) l.onPlaybackError(message);
         notifyState();

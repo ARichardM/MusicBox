@@ -1,18 +1,10 @@
 /* Navigation and playback behavior shared with the native MusicBox experiences. */
 state.autoplayEnabled = localStorage.getItem('musicbox_autoplay') !== 'false';
-state.crossfadeSeconds = Math.max(0,Math.min(12,Number(localStorage.getItem('musicbox_crossfade')) || 0));
-function setWebCrossfadeEnabled(enabled) {
+// Crossfade deshabilitado en la web (sin afectar la preferencia sincronizada de Android/Windows).
+state.crossfadeSeconds = 0;
+function setWebCrossfadeEnabled() {
   cancelWebFade();
-  if(state.crossfadeSeconds>0)localStorage.setItem('musicbox_crossfade_last',state.crossfadeSeconds);
-  state.crossfadeSeconds=enabled?Math.max(1,Math.min(12,Number(localStorage.getItem('musicbox_crossfade_last'))||5)):0;
-  localStorage.setItem('musicbox_crossfade',state.crossfadeSeconds);accountPreference('crossfadeSeconds',state.crossfadeSeconds);
-  if(typeof showToast==='function')showToast(state.crossfadeSeconds>0?`Crossfade activado · ${state.crossfadeSeconds} s`:'Crossfade desactivado');
-  const toggle=document.getElementById('crossfade-setting'),range=document.getElementById('crossfade-duration');
-  if(toggle)toggle.checked=enabled;
-  if(range){range.disabled=!enabled;if(enabled)range.value=state.crossfadeSeconds;}
-  const output=document.getElementById('crossfade-value');if(output)output.value=state.crossfadeSeconds+' s';
-  document.getElementById('crossfade-menu-toggle')?.setAttribute('aria-checked',String(enabled));
-
+  state.crossfadeSeconds = 0;
 }
 let playbackSource = null;
 let rememberedCollection = null;
@@ -579,8 +571,14 @@ loadPlaylistView = async function(collection) {
   if(!collection.kind&&!collection.favorite)actions.append(actionButton('Opciones de playlist','more',event=>collectionMenu(event,collection)));
   const toolbar=main.querySelector('.library-toolbar');
   actions.append(actionButton('Aleatorio','shuffle',()=>{if(!currentLibraryTracks.length)return;playbackSource=collection;state.queue=[...currentLibraryTracks];state.queueIndex=Math.floor(Math.random()*state.queue.length);playTrack(state.queue[state.queueIndex],true);}));
-  const artist=document.createElement('select');artist.className='artist-filter';artist.setAttribute('aria-label','Filtrar por artista');artist.add(new Option('Artistas',''));
-  [...new Set(collection.tracks.map(row=>row.artist||row.channel).filter(Boolean))].sort().forEach(name=>artist.add(new Option(name,name)));toolbar.append(artist);
+  const artist=document.createElement('select');artist.className='artist-filter';artist.dataset.searchable='1';artist.dataset.artistSelect='1';artist.setAttribute('aria-label','Filtrar por artista');artist.add(new Option('Artistas',''));
+  const artistThumbs=new Map();
+  for(const row of collection.tracks){const name=row.artist||row.channel;if(name&&!artistThumbs.has(name)&&row.thumbnail)artistThumbs.set(name,row.thumbnail);}
+  [...new Set(collection.tracks.map(row=>row.artist||row.channel).filter(Boolean))].sort((a,b)=>a.localeCompare(b)).forEach(name=>{
+    const opt=new Option(name,name);
+    if(artistThumbs.has(name))opt.dataset.photo=artistThumbs.get(name);
+    artist.add(opt);
+  });toolbar.append(artist);
   const sort=document.createElement('select');sort.className='collection-sort';sort.setAttribute('aria-label','Ordenar');
   for(const [key,label] of [['default','Orden original'],['title','Título A–Z'],['artist','Artista A–Z'],['recent','Más recientes'],['plays','Más escuchadas'],['duration','Más cortas']])sort.add(new Option(label,key));
   sort.value=(localStorage.getItem('musicbox_library_sort')||'default:1').split(':')[0];
@@ -667,59 +665,7 @@ function cancelWebFade() {
   if(preparedNext){preparedNext.media.removeAttribute('src');preparedNext.media.load();if(preparedNext.url)URL.revokeObjectURL(preparedNext.url);preparedNext=null;}
   audio.volume=state.isMuted?0:state.volume;
 }
-async function prepareWebFade() {
-  // El iframe de YouTube no se puede mezclar: con el servidor bloqueado no hay crossfade.
-  if(!state.crossfadeSeconds||state.videoDockOpen||!state.isPlaying||outgoingAudio||webFadeStarting||audio.isYouTube)return;
-  const endAt=window.MixEnv&&state.currentTrack?MixEnv.endSeconds(state.currentTrack.id,audio.duration):audio.duration;
-  const remaining=endAt-audio.currentTime;
-  if(!Number.isFinite(remaining)||endAt<state.crossfadeSeconds*2||state.repeatMode==='one')return;
-  if(window.MixEnv)MixEnv.warm();
-  const index=state.queueIndex+1<state.queue.length?state.queueIndex+1:state.repeatMode==='all'?0:-1;
-  const next=state.queue[index];if(!next)return;
-  if(!preparedNext&&!preparingNext){
-    preparingNext=true;const generation=playbackGeneration;
-    try{
-      const stored=await storage.getOfflineTrack(next.id);
-      if(generation!==playbackGeneration)return;
-      if(!stored?.audioBlob&&(!navigator.onLine||next.id.startsWith('local:')))return;
-      const media=document.createElement('video');media.playsInline=true;media.preload='auto';media.style.display='none';
-      const url=stored?.audioBlob?URL.createObjectURL(stored.audioBlob):null;
-      media.src=url||apiUrl(`api/stream/${next.id}`);media.load();
-      preparedNext={media,url,track:next,index,generation,local:!!stored?.audioBlob};
-    }finally{preparingNext=false;}
-  }
-  if(!preparedNext||preparedNext.generation!==playbackGeneration||preparedNext.track.id!==next.id||preparedNext.media.readyState<3||remaining>state.crossfadeSeconds)return;
-  const ready=preparedNext;webFadeStarting=true;ready.media.volume=0;
-  // La siguiente entra donde empieza a sonar, no en su silencio inicial.
-  const entering=window.MixEnv?MixEnv.startSeconds(ready.track.id):0;
-  if(entering>0){try{ready.media.currentTime=entering;}catch{}}
-  try{await ready.media.play();}
-  catch{if(preparedNext===ready)cancelWebFade();return;}
-  finally{webFadeStarting=false;}
-  // A pause, seek or manual selection may have happened while play() was pending.
-  if(preparedNext!==ready||ready.generation!==playbackGeneration||!state.isPlaying)return;
-  preparedNext=null;outgoingBlobUrl=currentBlobUrl;
-  outgoingMix={track:state.currentTrack,endSeconds:endAt,seconds:state.crossfadeSeconds};
-  outgoingAudio=audio;audio=ready.media;audio.id='local-media-player';outgoingAudio.removeAttribute('id');
-  document.getElementById('player-video-surface').append(audio);setupAudioListeners();audio.volume=0;
-  currentBlobUrl=ready.url;state.isOfflinePlayback=ready.local;streamRetried=false;++playbackGeneration;listeningClock.reset();
-  state.currentTrack=ready.track;state.queueIndex=ready.index;
-  const old=outgoingAudio, span=Math.max(.1,remaining)*1000;
-  // Título y portada cambian a mitad de la mezcla; la barra sigue a la que sale hasta el final.
-  const swap=()=>{if(outgoingAudio!==old||state.currentTrack?.id!==ready.track.id)return;updatePlayerBarUI(ready.track);updateMediaSessionMetadata(ready.track);highlightPlayingTracks();loadLyrics(ready.track);showOfflineIndicator(ready.local);};
-  setTimeout(swap,span/2);
-  const start=performance.now();
-  const tick=now=>{
-    if(outgoingAudio!==old)return;
-    if(audio.paused){cancelWebFade();return;}
-    const progress=Math.min(1,(now-start)/span),volume=state.isMuted?0:state.volume;
-    // Potencia constante: la que sale sigue el coseno y la que entra el seno, sin bajón de volumen a mitad.
-    old.volume=volume*Math.cos(progress*Math.PI/2);audio.volume=volume*Math.sin(progress*Math.PI/2);
-    if(progress<1)fadeFrame=setTimeout(()=>tick(performance.now()),25);else cancelWebFade();
-  };
-  fadeFrame=setTimeout(()=>tick(performance.now()),25);checkAutoplayQueue();
-}
-setInterval(()=>{prepareWebFade().catch(()=>cancelWebFade());},150);
+async function prepareWebFade() { return; }
 const nativeSeek=seekTo;
 seekTo=function(seconds){cancelWebFade();listeningClock.previous=null;nativeSeek(seconds);};
 window.addEventListener('pagehide',cancelWebFade);
@@ -874,8 +820,6 @@ function scheduleArtwork(track) {
 document.addEventListener('visibilitychange',()=>{if(state.currentTrack)scheduleArtwork(state.currentTrack);});
 
 document.addEventListener('DOMContentLoaded',()=>{
-  const fadeToggle=actionButton('Crossfade','shuffle',()=>{setWebCrossfadeEnabled(!state.crossfadeSeconds);closeTrackContextMenu();},'context-item');
-  fadeToggle.id='crossfade-menu-toggle';fadeToggle.setAttribute('role','menuitemcheckbox');fadeToggle.setAttribute('aria-checked',String(state.crossfadeSeconds>0));
   const removeTrack = actionButton('Quitar de esta playlist','close',()=>{},'context-item');
   removeTrack.id='ctx-remove-playlist'; removeTrack.hidden=true;
   const moveTrack = actionButton('Mover a otra playlist','forward',()=>{},'context-item');
@@ -883,7 +827,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   const deleteFromDevice = actionButton('Eliminar del dispositivo','trash',()=>{},'context-item');
   deleteFromDevice.id='ctx-delete-device'; deleteFromDevice.hidden=true;
   document.getElementById('ctx-add-playlist').after(moveTrack);
-  document.getElementById('track-context-menu').append(removeTrack,deleteFromDevice,fadeToggle);
+  document.getElementById('track-context-menu').append(removeTrack,deleteFromDevice);
   document.getElementById('nav-library').addEventListener('click',event=>{
     if(state.activeView!=='library'&&resumeCollection){event.stopImmediatePropagation();loadPlaylistView(resumeCollection);}
   },true);
@@ -944,20 +888,12 @@ document.addEventListener('DOMContentLoaded',()=>{
   document.addEventListener('keydown',event=>{if(event.key==='Escape')document.body.classList.remove('player-expanded');});
   const body=document.querySelector('#settings-modal .modal-scroll-body');
   const card=document.createElement('section');card.className='settings-card';
-  card.innerHTML=`<div class="settings-row"><span>Reproducción automática</span><label class="switch"><input id="autoplay-setting" aria-label="Reproducción automática" type="checkbox" ${state.autoplayEnabled?'checked':''}><span class="slider"></span></label></div>
-   <div class="settings-row"><span>Transiciones suaves</span><label class="switch"><input id="crossfade-setting" aria-label="Transiciones suaves" type="checkbox" ${state.crossfadeSeconds?'checked':''}><span class="slider"></span></label></div>
-   <div class="settings-row"><span>Mostrar el crossfade en la barra de progreso</span><label class="switch"><input id="crossfade-bar-setting" aria-label="Mostrar el crossfade en la barra de progreso" type="checkbox" ${localStorage.getItem('musicbox_crossfade_bar')!=='0'?'checked':''}><span class="slider"></span></label></div>
-   <label class="settings-row">Crossfade<input id="crossfade-duration" aria-label="Duración del crossfade" type="range" min="1" max="12" value="${state.crossfadeSeconds||5}"><output id="crossfade-value">${state.crossfadeSeconds} s</output></label>`;
+  card.innerHTML=`<div class="settings-row"><span>Reproducción automática</span><label class="switch"><input id="autoplay-setting" aria-label="Reproducción automática" type="checkbox" ${state.autoplayEnabled?'checked':''}><span class="slider"></span></label></div>`;
   card.id='playback-settings-card';
   const heading=document.createElement('h3');heading.className='settings-section-title';heading.id='playback-settings-heading';heading.textContent='REPRODUCCIÓN';
   card.setAttribute('aria-labelledby',heading.id);
   body.querySelector('#settings-appearance-block').after(heading,card);
   card.querySelector('#autoplay-setting').onchange=event=>{state.autoplayEnabled=event.target.checked;localStorage.setItem('musicbox_autoplay',state.autoplayEnabled);accountPreference('autoplay',state.autoplayEnabled);if(state.autoplayEnabled)checkAutoplayQueue();};
-  card.querySelector('#crossfade-bar-setting').onchange=event=>{localStorage.setItem('musicbox_crossfade_bar',event.target.checked?'1':'0');accountPreference('crossfadeBar',event.target.checked);};
-  const duration=card.querySelector('#crossfade-duration');
-  const update=()=>{cancelWebFade();state.crossfadeSeconds=card.querySelector('#crossfade-setting').checked?Number(duration.value):0;duration.disabled=!state.crossfadeSeconds;localStorage.setItem('musicbox_crossfade',state.crossfadeSeconds);accountPreference('crossfadeSeconds',state.crossfadeSeconds);card.querySelector('output').value=state.crossfadeSeconds+' s';};
-  card.querySelector('#crossfade-setting').onchange=event=>setWebCrossfadeEnabled(event.target.checked);
-  duration.oninput=()=>{update();localStorage.setItem('musicbox_crossfade_last',state.crossfadeSeconds);fadeToggle.setAttribute('aria-checked',String(state.crossfadeSeconds>0));};duration.disabled=!state.crossfadeSeconds;
   const main=document.getElementById('main-content');let gesture=null;
   main.style.touchAction='pan-y';
   main.addEventListener('pointerdown',event=>{if(!matchMedia('(max-width:680px), (pointer:coarse) and (max-height:600px)').matches||event.target.closest('button,input,select,a,.for-you-grid,.artists-carousel,.playlist-suggestions'))return;gesture={x:event.clientX,y:event.clientY};});

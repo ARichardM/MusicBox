@@ -28,13 +28,27 @@ window.musicboxTranslate = function(root, language) {
     for (const attr of ['placeholder','title','aria-label']) {
       const value = el.getAttribute(attr); if (!value) continue;
       const key = 'i18n' + attr.replaceAll('-','');
-      const original = el.dataset[key] || value; el.dataset[key] = original;
+      const original = el.dataset[key] || value;
+      if (el.dataset[key] !== original) el.dataset[key] = original;
       const next = language === 'en' ? MUSICBOX_EN[original] || original : original;
       if (value !== next) el.setAttribute(attr,next);
     }
   });
 };
 document.addEventListener('DOMContentLoaded', () => {
-  applyLanguage();
-  new MutationObserver(() => applyLanguage()).observe(document.body, {childList:true,subtree:true});
+  let applying = false, scheduled = false;
+  const run = () => {
+    scheduled = false;
+    if (applying) return;
+    applying = true;
+    try { applyLanguage(); } finally { applying = false; }
+  };
+  run();
+  new MutationObserver((records) => {
+    if (applying || scheduled) return;
+    const relevant = records.some(r => r.target?.id !== 'current-time' && r.target?.id !== 'total-time');
+    if (!relevant) return;
+    scheduled = true;
+    queueMicrotask(run);
+  }).observe(document.body, {childList:true,subtree:true});
 });

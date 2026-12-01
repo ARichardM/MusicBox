@@ -149,6 +149,24 @@
 .mb-select-item { display: flex; align-items: center; height: 38px; padding: 0 12px; border-radius: 10px; font-size: 13px; color: var(--text-primary); cursor: pointer; white-space: nowrap; }
 .mb-select-item.active { background: var(--bg-card-hover); }
 .mb-select-item.current { font-weight: 700; }
+.mb-select.mb-artist-select .mb-select-icon { display: inline-flex; align-items: center; justify-content: center; }
+.mb-select.mb-artist-select.mb-filtering .mb-select-button { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.mb-select-popup.mb-select-searchable { display: flex; flex-direction: column; overflow: hidden; padding: 10px; gap: 8px; border-radius: 18px; }
+.mb-select-search { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--border-line); background: var(--bg-field, var(--bg-surface)); flex: none; }
+.mb-select-search:focus-within { border-color: var(--accent); }
+.mb-select-search img { width: 15px; height: 15px; opacity: .65; filter: var(--icon-filter); flex: none; }
+.mb-select-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 13px; outline: none; }
+.mb-select-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
+.mb-select-item.mb-artist-item { height: 46px; gap: 10px; padding: 0 10px; border-radius: 12px; }
+.mb-select-item.mb-artist-item.current { color: var(--accent); }
+.mb-select-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-select-check { width: 15px; height: 15px; flex: none; filter: var(--icon-filter); opacity: .9; }
+.mb-artist-avatar { width: 32px; height: 32px; border-radius: 50%; overflow: hidden; flex: none; display: inline-flex; align-items: center; justify-content: center; background: var(--bg-card-hover); border: 1px solid var(--border-line); color: var(--text-primary); font-size: 12px; font-weight: 700; }
+.mb-artist-avatar.sm { width: 22px; height: 22px; font-size: 10px; }
+.mb-artist-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mb-artist-avatar.mb-artist-all img { width: 14px; height: 14px; object-fit: contain; filter: var(--icon-filter); opacity: .75; }
+.mb-artist-avatar.sm.mb-artist-all img { width: 12px; height: 12px; }
+.mb-select-empty { padding: 20px 12px; text-align: center; font-size: 12px; color: var(--text-muted); }
 @media (prefers-reduced-motion: reduce) { .mb-select-popup, .mb-select-chevron { transition: none; } }
 
 /* Un solo anillo de foco: el del contenedor (como en el escritorio), no un segundo recuadro dentro del campo. */
@@ -156,7 +174,7 @@
 .history-card { border: 0; }
 
 /* Despliegue y plegado del reproductor a pantalla completa (transición de vista) */
-.player-bar { view-transition-name: musicbox-player; }
+.player-morph .player-bar { view-transition-name: musicbox-player; }
 ::view-transition-group(musicbox-player) { animation-duration: .42s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
 ::view-transition-old(musicbox-player), ::view-transition-new(musicbox-player) { height: 100%; object-fit: cover; animation-duration: .42s; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .26s; }

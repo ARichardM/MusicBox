@@ -260,6 +260,7 @@ button:focus-visible,.collection-card:focus-visible,summary:focus-visible,.playe
   .player-expanded #lyrics-drawer { position:fixed; display:flex; top:96px; right:28px; width:min(420px,40vw); height:calc(100dvh - 150px); z-index:210; border:0; background:transparent; box-shadow:none; opacity:0; pointer-events:none; transform:translateX(28px); transition:opacity .24s ease,transform .28s cubic-bezier(.2,.8,.2,1); }
   .player-expanded #lyrics-drawer.open { opacity:1; pointer-events:auto; transform:translateX(0); }
 }
+body:not(.player-expanded) .player-bar > #lyrics-drawer { display:none !important; }
 @media(min-width:681px) and (max-width:1000px) and (min-height:601px), (min-width:681px) and (max-width:1000px) and (pointer:fine) {
   .player-bar { left:0; width:100%; }
   .player-left { min-width:150px; }

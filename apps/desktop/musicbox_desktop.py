@@ -3386,12 +3386,16 @@ class MusicBoxBridge(QObject):
         self._player.stop()
         self._player.setSource(QUrl())
         generation = self._stream_generation
+        low_msg = str(message or "").lower()
+        permanent_unavailable = any(token in low_msg for token in (
+            "private video", "video unavailable", "has been removed", "terminated", "copyright", "no longer available"
+        ))
         if track.get("url") and not track.get("path"):
             self._drop_stream_cache(track["url"])
             if self._player.source().isLocalFile():  # La copia precargada falló: no volver a usarla.
                 self._forget_prefetch(track["url"])
             attempt = track.get("_retry_attempt", 0)
-            if attempt < 2:
+            if attempt < 2 and not permanent_unavailable:
                 track["_retry_attempt"] = attempt + 1
                 self._pending_seek = position
                 def retry():
@@ -3408,8 +3412,9 @@ class MusicBoxBridge(QObject):
         self._stream_resolving = False
         self._pending_seek = 0
         self._playback_failures.add(track.get("path") or track.get("url"))
-        self._show_notice(i18n.tr("No se pudo reproducir esta canción. ") + track.get("title", ""),
-                          lambda: self._retry_queued_track(track))
+        notice = (i18n.tr("Canción no disponible en YouTube (privada o eliminada): ") + track.get("title", "")
+                  if permanent_unavailable else i18n.tr("No se pudo reproducir esta canción. ") + track.get("title", ""))
+        self._show_notice(notice, None if permanent_unavailable else (lambda: self._retry_queued_track(track)))
         self.playerChanged.emit()
         self._continue_after_failure()
 

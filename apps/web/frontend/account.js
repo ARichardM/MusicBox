@@ -42,11 +42,7 @@ function applyAccountPreferences(prefs={}) {
   if(typeof values.autoplay==='boolean'){
     state.autoplayEnabled=values.autoplay;localStorage.setItem('musicbox_autoplay',String(values.autoplay));
   }
-  if(Number.isInteger(values.crossfadeSeconds)&&values.crossfadeSeconds>=0&&values.crossfadeSeconds<=12){
-    if(state.crossfadeSeconds!==values.crossfadeSeconds)cancelWebFade();
-    state.crossfadeSeconds=values.crossfadeSeconds;localStorage.setItem('musicbox_crossfade',state.crossfadeSeconds);
-  }
-  for(const [key,stored] of [['crossfadeBar','musicbox_crossfade_bar'],['lyricsShown','musicbox_lyrics_open'],['zoomMp3','musicbox_zoom_mp3']]){
+  for(const [key,stored] of [['lyricsShown','musicbox_lyrics_open'],['zoomMp3','musicbox_zoom_mp3']]){
     if(typeof values[key]==='boolean')localStorage.setItem(stored,values[key]?'1':'0');
   }
   if(typeof values.librarySort==='string'&&/^(default|title|artist|recent|plays|duration):[01]$/.test(values.librarySort)){

@@ -299,10 +299,13 @@ html, body {
   pointer-events: none;
 }
 
+.sidebar .brand-glow {
+  display: none;
+}
+
 .brand-mark.animated .brand-glow,
 .brand-mark:hover .brand-glow {
-  opacity: 0.75;
-  transform: scale(1.15);
+  opacity: 0;
 }
 
 .brand-cube {
@@ -311,11 +314,6 @@ html, body {
   object-fit: contain;
   position: relative;
   z-index: 2;
-  transition: transform 0.2s ease;
-}
-
-.brand-mark:hover .brand-cube {
-  transform: translateY(-2px);
 }
 
 #brand-canvas, #login-brand-canvas {
