@@ -357,6 +357,7 @@ EN = {
     "{n} canciones": "{n} songs",
     "Carpeta · {n} reproducciones": "Folder · {n} plays",
     "Destino: {t}\nFormato: {f} · {q}\n": "Destination: {t}\nFormat: {f} · {q}\n",
+    "Canción no disponible en YouTube (privada o eliminada): ": "Song unavailable on YouTube (private or removed): ",
 }
 
 from i18n_downloads import EXTRA as _EXTRA
