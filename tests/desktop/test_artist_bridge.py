@@ -5,7 +5,7 @@ import os
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -36,6 +36,8 @@ def make_bridge():
     bridge._repeat_mode = 0
     bridge._artist_directory = {}
     bridge._current = {}
+    bridge._connect = Mock()
+    bridge._connect.is_controlling_remote.return_value = False
     bridge._decorate_tracks = lambda tracks: tracks
     bridge.notices = []
     bridge._show_notice = lambda text, retry=None, kind="error": bridge.notices.append(text)

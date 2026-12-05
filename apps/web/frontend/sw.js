@@ -1,4 +1,4 @@
-const CACHE_NAME = "musicbox-cache-v2.4.11";
+const CACHE_NAME = "musicbox-cache-v2.4.12";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -8,6 +8,7 @@ const SHELL_ASSETS = [
   "./ytmedia.js",
   "./core.js",
   "./account.js",
+  "./connect.js",
   "./images.js",
   "./parity.js",
   "./stats.js",
@@ -35,6 +36,10 @@ const SHELL_ASSETS = [
   "./icons/cookie.svg",
   "./icons/copy.svg",
   "./icons/crop.svg",
+  "./icons/devices.svg",
+  "./icons/device_phone.svg",
+  "./icons/device_desktop.svg",
+  "./icons/device_web.svg",
   "./icons/download.svg",
   "./icons/downloaded.svg",
   "./icons/expand.svg",

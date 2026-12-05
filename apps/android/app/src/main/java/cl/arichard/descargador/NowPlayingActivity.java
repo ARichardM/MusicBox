@@ -66,6 +66,24 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
     };
 
     private ImageView btnShuffle, btnPrevious, btnPlayPauseIcon, btnNext, btnRepeat;
+    private View btnNowPlayingDevicePill;
+    private ImageView imgNowPlayingDeviceIcon;
+    private TextView txtNowPlayingDeviceLabel;
+    private String remoteTrackKey = "";
+    private Boolean lastRemotePlaying;
+    private Boolean lastRemoteLoading;
+    private final cl.arichard.descargador.data.DeviceConnectManager.Listener connectListener =
+            new cl.arichard.descargador.data.DeviceConnectManager.Listener() {
+                @Override public void onConnectStateChanged() { syncConnectUi(); }
+                @Override public void onRemoteProgressTick(int positionMs, int durationMs) {
+                    if (!isUserSeeking && cl.arichard.descargador.data.DeviceConnectManager.getInstance(NowPlayingActivity.this).isControllingRemote()) {
+                        updateProgress(positionMs, durationMs);
+                    }
+                }
+                @Override public void onConnectMessage(String message) {
+                    if (message != null && !message.isEmpty()) Toast.makeText(NowPlayingActivity.this, message, Toast.LENGTH_SHORT).show();
+                }
+            };
     /** Mientras carga, el anillo ocupa el lugar del icono de reproducir o pausar. */
     private boolean playbackLoading;
     private FrameLayout btnPlayPauseCircle;
@@ -178,6 +196,9 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         btnPlayPauseIcon = findViewById(R.id.btnPlayPauseIcon);
         btnNext = findViewById(R.id.btnNext);
         btnRepeat = findViewById(R.id.btnRepeat);
+        btnNowPlayingDevicePill = findViewById(R.id.btnNowPlayingDevicePill);
+        imgNowPlayingDeviceIcon = findViewById(R.id.imgNowPlayingDeviceIcon);
+        txtNowPlayingDeviceLabel = findViewById(R.id.txtNowPlayingDeviceLabel);
 
         playerDownloadCard = findViewById(R.id.playerDownloadCard);
         txtPlayerDownloadStatus = findViewById(R.id.txtPlayerDownloadStatus);
@@ -210,18 +231,21 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
             tabSelectorLyrics.setOnClickListener(v -> toggleLyricsMode());
         }
 
-        btnPlayPauseCircle.setOnClickListener(v -> PlayerManager.getInstance().togglePlayPause());
-        btnNext.setOnClickListener(v -> PlayerManager.getInstance().playNext());
-        btnPrevious.setOnClickListener(v -> PlayerManager.getInstance().playPrevious());
+        btnPlayPauseCircle.setOnClickListener(v -> cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).togglePlayPause());
+        btnNext.setOnClickListener(v -> cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).playNext());
+        btnPrevious.setOnClickListener(v -> cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).playPrevious());
+        if (btnNowPlayingDevicePill != null) {
+            btnNowPlayingDevicePill.setOnClickListener(v -> cl.arichard.descargador.player.DeviceConnectSheet.show(this));
+        }
 
         btnShuffle.setOnClickListener(v -> {
-            boolean active = PlayerManager.getInstance().toggleShuffle();
+            boolean active = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).toggleShuffle();
             updateShuffleButton(active);
             cl.arichard.descargador.util.SafeTap.pop(btnShuffle, active);
         });
 
         btnRepeat.setOnClickListener(v -> {
-            int mode = PlayerManager.getInstance().toggleRepeat();
+            int mode = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).toggleRepeat();
             updateRepeatButton(mode);
             cl.arichard.descargador.util.SafeTap.pop(btnRepeat, mode != PlayerManager.REPEAT_OFF);
             Toast.makeText(this, repeatLabel(mode), Toast.LENGTH_SHORT).show();
@@ -238,7 +262,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
             @Override public void onStartTrackingTouch(SeekBar sb) { isUserSeeking = true; }
             @Override public void onStopTrackingTouch(SeekBar sb) {
                 isUserSeeking = false;
-                PlayerManager.getInstance().seekTo(sb.getProgress());
+                cl.arichard.descargador.data.DeviceConnectManager.getInstance(NowPlayingActivity.this).seekTo(sb.getProgress());
             }
         });
     }
@@ -575,21 +599,90 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         super.onResume();
         screenResumed = true;
         PlayerManager.getInstance().addListener(this);
+        cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).addListener(connectListener);
         if (queuePanel != null) queuePanel.attach();
 
-
-        Song current = PlayerManager.getInstance().getCurrentSong();
-        if (current != null) {
-            updateSongInfo(current);
-            updatePlaybackState(PlayerManager.getInstance().isPlaying());
-            int pos = PlayerManager.getInstance().getCurrentPosition();
-            int dur = PlayerManager.getInstance().getDuration();
-            updateProgress(pos, dur);
+        syncConnectUi();
+        if (!cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).isControllingRemote()) {
+            Song current = PlayerManager.getInstance().getCurrentSong();
+            if (current != null) {
+                updateSongInfo(current);
+                updatePlaybackState(PlayerManager.getInstance().isPlaying());
+                int pos = PlayerManager.getInstance().getCurrentPosition();
+                int dur = PlayerManager.getInstance().getDuration();
+                updateProgress(pos, dur);
+            }
+            updateShuffleButton(PlayerManager.getInstance().isShuffle());
+            updateRepeatButton(PlayerManager.getInstance().getRepeatMode());
+            setMediaMode(isMp3Mode);
+            onPlaybackLoading(PlayerManager.getInstance().isLoading());
         }
-        updateShuffleButton(PlayerManager.getInstance().isShuffle());
-        updateRepeatButton(PlayerManager.getInstance().getRepeatMode());
-        setMediaMode(isMp3Mode);
-        onPlaybackLoading(PlayerManager.getInstance().isLoading());
+    }
+
+    private void syncConnectUi() {
+        cl.arichard.descargador.data.DeviceConnectManager connect =
+                cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+        cl.arichard.descargador.data.DeviceConnectManager.DeviceState remote = connect.getControlledDevice();
+        int accent = AccentColors.getColor(this, R.color.accent);
+        int textSecondary = AccentColors.getColor(this, R.color.text_secondary);
+        if (btnNowPlayingDevicePill != null && imgNowPlayingDeviceIcon != null && txtNowPlayingDeviceLabel != null) {
+            if (remote != null) {
+                imgNowPlayingDeviceIcon.setImageResource(cl.arichard.descargador.data.DeviceConnectManager.platformIconRes(remote.platform));
+                imgNowPlayingDeviceIcon.setColorFilter(accent);
+                txtNowPlayingDeviceLabel.setText(remote.name);
+                txtNowPlayingDeviceLabel.setTextColor(accent);
+            } else {
+                imgNowPlayingDeviceIcon.setImageResource(R.drawable.ic_devices);
+                int otherCount = connect.getOtherOnlineCount();
+                int tint = otherCount > 0 ? AccentColors.getColor(this, R.color.text_primary) : textSecondary;
+                imgNowPlayingDeviceIcon.setColorFilter(tint);
+                txtNowPlayingDeviceLabel.setText(otherCount > 0
+                        ? cl.arichard.descargador.util.Tr.t("Este dispositivo") + " · " + (otherCount + 1)
+                        : cl.arichard.descargador.util.Tr.t("Dispositivos"));
+                txtNowPlayingDeviceLabel.setTextColor(tint);
+            }
+        }
+        if (remote != null && remote.track != null) {
+            String key = remote.id + "|" + remote.track.videoId + "|" + remote.track.title;
+            ((TextView) findViewById(R.id.txtPlayingFromName)).setText(
+                    cl.arichard.descargador.util.Tr.t("Escuchando en ") + remote.name);
+            if (!key.equals(remoteTrackKey)) {
+                remoteTrackKey = key;
+                txtTitle.setText(remote.track.title);
+                txtArtist.setText(remote.track.artist);
+                if (imgNowPlayingCover != null) {
+                    CoverArtLoader.getInstance().loadSongCover(remote.track.coverUrl(), imgNowPlayingCover);
+                }
+                Song pseudo = remote.track.toSong(this);
+                updateFavoriteButton(pseudo);
+                waveBinder.bind(pseudo);
+            }
+            boolean nowPlaying = connect.isDisplayPlaying();
+            if (lastRemotePlaying == null || lastRemotePlaying != nowPlaying) {
+                lastRemotePlaying = nowPlaying;
+                updatePlaybackState(nowPlaying);
+            }
+            boolean nowLoading = connect.isDisplayLoading();
+            if (lastRemoteLoading == null || lastRemoteLoading != nowLoading) {
+                lastRemoteLoading = nowLoading;
+                onPlaybackLoading(nowLoading);
+            }
+            updateShuffleButton(connect.isDisplayShuffle());
+            updateRepeatButton(connect.getDisplayRepeat());
+            if (!isUserSeeking) {
+                updateProgress(connect.getDisplayPositionMs(), connect.getDisplayDurationMs());
+            }
+        } else if (!remoteTrackKey.isEmpty()) {
+            remoteTrackKey = "";
+            lastRemotePlaying = null;
+            lastRemoteLoading = null;
+            Song current = PlayerManager.getInstance().getCurrentSong();
+            if (current != null) {
+                updateSongInfo(current);
+                updatePlaybackState(PlayerManager.getInstance().isPlaying());
+                updateProgress(PlayerManager.getInstance().getCurrentPosition(), PlayerManager.getInstance().getDuration());
+            }
+        }
     }
 
     @Override
@@ -611,6 +704,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         PlayerManager.getInstance().savePosition();
         super.onPause();
         PlayerManager.getInstance().removeListener(this);
+        cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).removeListener(connectListener);
         if (queuePanel != null) queuePanel.detach();
         PlayerManager.getInstance().detachOnlineWebView();
     }

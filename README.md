@@ -67,10 +67,10 @@ Las portadas geométricas se crearon para estas capturas; no son carátulas ofic
 | **Playlists** | Mantén pulsada una playlist y arrástrala para ordenar la biblioteca. Usa «Fijar en Inicio» en su menú para mostrarla en una fila compacta encima de las recomendaciones. Incluye descripción, exportación CSV, importación desde Spotify/YouTube/Deezer/Apple Music/SoundCloud y descarga automática. |
 | **Favoritos** | Aparece en la biblioteca cuando guardas una canción. Se sincroniza entre dispositivos y usa el ID de YouTube para evitar duplicados. |
 | **Clics** | Contador de reproducciones por canción, carpeta y playlist, y estadísticas de tu cuenta. |
-| **Inicio y descubrimiento** | Búsqueda y recomendaciones «Para ti» que se adaptan a lo que escuchas, con canciones de audio de YouTube Music (no videoclips) y artistas con su foto. |
+| **Inicio y descubrimiento** | Busca canciones, videos, álbumes, artistas y playlists con filtros y carga progresiva. Las recomendaciones «Para ti» se adaptan a lo que escuchas. |
 | **Artistas** | Página de cada artista con sus canciones más escuchadas, todas sus canciones, álbumes y sencillos. |
-| **Descargas** | MP3 o MP4 con calidad a elegir, playlists con rango, cookies, progreso real, historial y registro; importar listas y carpetas. Disponible en Windows, Android y Web (almacenamiento offline con IndexedDB). |
-| **Cuenta** | Inicio con Google, preferencias sincronizadas, listado de dispositivos y desconexión remota. |
+| **Descargas** | Descarga MP3 o MP4 en Windows y Android, con calidad a elegir, progreso e historial. En la web puedes importar y escuchar archivos locales guardados en IndexedDB. |
+| **Cuenta y MusicBox Connect** | Inicia sesión con Google para sincronizar tu biblioteca y preferencias, controlar la reproducción en otro dispositivo y transferir la escucha entre Android, Windows y Web. |
 | **Idiomas** | Español e inglés, según el idioma del sistema o el que elijas en Configuración. |
 | **Actualizaciones** | Aviso de versión nueva con sus novedades; en Windows se instala sola y verificada. |
 | **Diseño** | Tema claro/oscuro, color primario personalizable (azul o naranjo), diálogos con desenfoque de fondo (*backdrop blur*), skeleton shimmer y diseño responsive. |
@@ -80,7 +80,7 @@ Las portadas geométricas se crearon para estas capturas; no son carátulas ofic
 ### Web (PWA)
 
 - Disponible directamente en [openmusicbox.duckdns.org](https://openmusicbox.duckdns.org/) sin necesidad de instalación, o instalable como **PWA** en escritorio y móvil.
-- Paridad 1:1 con la interfaz de escritorio: Inicio, Mi música, Descargas offline con IndexedDB, Historial, Reproductor expandido con crossfade y ondas, Letras sincronizadas, Cola de reproducción, Video MP4 y Estadísticas.
+- Incluye reproductor ampliado, letras sincronizadas, video, historial y estadísticas. Reordena la cola con ratón, gestos táctiles o teclado y arrastra las barras para controlar el volumen y el progreso.
 - Sincronización en tiempo real de biblioteca, favoritos y preferencias con Google y Firebase.
 
 ### Android

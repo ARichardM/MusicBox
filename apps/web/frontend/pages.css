@@ -177,7 +177,8 @@
 .player-morph .player-bar { view-transition-name: musicbox-player; }
 ::view-transition-group(musicbox-player) { animation-duration: .42s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
 ::view-transition-old(musicbox-player), ::view-transition-new(musicbox-player) { height: 100%; object-fit: cover; animation-duration: .42s; }
-::view-transition-old(root), ::view-transition-new(root) { animation-duration: .26s; }
+.player-morph::view-transition-old(root) { display: none; }
+.player-morph::view-transition-new(root) { animation: none; }
 @media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 
 /* La marca de "descargada" se lee con claridad: acento aclarado y opacidad completa (el acento puro se pierde sobre el fondo oscuro). */

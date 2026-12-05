@@ -86,6 +86,16 @@ class FirebaseDesktopClient:
         self.refresh_token = refresh_token
         self.id_token = ""
         self.user = {}
+        self._connect_session = None
+
+    def _http_session(self):
+        if self._connect_session is None:
+            try:
+                import requests
+                self._connect_session = requests.Session()
+            except Exception:
+                self._connect_session = False
+        return self._connect_session or None
 
     @property
     def configured(self):
@@ -249,4 +259,73 @@ class FirebaseDesktopClient:
             except StateConflict:
                 if attempt + 1 == retries:
                     raise
+
+    def load_connect(self):
+        """Lee el documento compacto users/{uid}/state/connect y devuelve {campo: valor}."""
+        if not self.id_token or not self.user:
+            return {}
+        url = self._document_url("connect")
+        headers = {"Authorization": "Bearer " + self.id_token}
+        session = self._http_session()
+        if session is not None:
+            response = session.get(url, headers=headers, timeout=10)
+            if response.status_code == 404:
+                return {}
+            response.raise_for_status()
+            document = response.json()
+        else:
+            request = Request(url, headers=headers)
+            try:
+                with urlopen(request, timeout=10) as response:
+                    document = json.loads(response.read().decode("utf-8"))
+            except HTTPError as exc:
+                if exc.code == 404:
+                    return {}
+                raise
+        raw_fields = document.get("fields") or {}
+        result = {}
+        for key, value in raw_fields.items():
+            if not isinstance(value, dict):
+                continue
+            if "stringValue" in value:
+                result[key] = value["stringValue"]
+            elif "integerValue" in value:
+                try:
+                    result[key] = int(value["integerValue"])
+                except (TypeError, ValueError):
+                    pass
+            elif "doubleValue" in value:
+                try:
+                    result[key] = float(value["doubleValue"])
+                except (TypeError, ValueError):
+                    pass
+            elif "booleanValue" in value:
+                result[key] = bool(value["booleanValue"])
+        return result
+
+    def patch_connect(self, fields):
+        """Actualiza campos puntuales en users/{uid}/state/connect sin pisar otros dispositivos."""
+        if not self.id_token or not self.user or not fields:
+            return
+        encoded = {}
+        mask = []
+        for key, value in fields.items():
+            mask.append(("updateMask.fieldPaths", key))
+            if isinstance(value, bool):
+                encoded[key] = {"booleanValue": value}
+            elif isinstance(value, int):
+                encoded[key] = {"integerValue": str(value)}
+            elif isinstance(value, float):
+                encoded[key] = {"doubleValue": value}
+            else:
+                encoded[key] = {"stringValue": str(value)}
+        url = self._document_url("connect") + "?" + urlencode(mask)
+        headers = {"Authorization": "Bearer " + self.id_token, "Content-Type": "application/json"}
+        body = {"fields": encoded}
+        session = self._http_session()
+        if session is not None:
+            response = session.patch(url, json=body, headers=headers, timeout=10)
+            response.raise_for_status()
+        else:
+            _post_json(url, body, {"Authorization": "Bearer " + self.id_token}, method="PATCH")
 

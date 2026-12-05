@@ -497,8 +497,8 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
-        android:layout_marginBottom="16dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginBottom="10dp"
         android:gravity="center_vertical">
 
         <ImageView android:contentDescription="@string/reproduccion_aleatoria"
@@ -562,6 +562,43 @@
             android:src="@drawable/ic_repeat"
             app:tint="@color/text_muted"
             android:background="?attr/selectableItemBackgroundBorderless"/>
+    </LinearLayout>
+
+    <!-- Compact Device Connect Pill -->
+    <LinearLayout
+        android:id="@+id/btnNowPlayingDevicePill"
+        android:layout_width="wrap_content"
+        android:layout_height="30dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_nav_island"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:clickable="true"
+        android:focusable="true">
+
+        <ImageView
+            android:id="@+id/imgNowPlayingDeviceIcon"
+            android:layout_width="15dp"
+            android:layout_height="15dp"
+            android:layout_marginEnd="6dp"
+            android:src="@drawable/ic_devices"
+            app:tint="@color/text_secondary"
+            android:importantForAccessibility="no"/>
+
+        <TextView
+            android:id="@+id/txtNowPlayingDeviceLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxWidth="210dp"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:text="@string/dispositivos"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:textStyle="bold"/>
     </LinearLayout>
 </cl.arichard.descargador.util.PlayerDismissLayout>
 

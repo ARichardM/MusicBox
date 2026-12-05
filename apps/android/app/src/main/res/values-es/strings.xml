@@ -33,6 +33,7 @@
     <string name="cancion_artista_o_enlace_de_youtube">Canción, artista o enlace de YouTube</string>
     <string name="filtro_todos">Todos</string>
     <string name="videos">Videos</string>
+    <string name="albumes">Álbumes</string>
     <string name="artistas">Artistas</string>
     <string name="calidad_descarga">CALIDAD DE DESCARGA</string>
     <string name="calidad_baja">Baja</string>
@@ -55,6 +56,7 @@
     <string name="descargando">Descargando...</string>
     <string name="descargar_cancion">Descargar canción</string>
     <string name="descargar_cancion_mp3">Descargar Canción MP3</string>
+    <string name="dispositivos">Dispositivos</string>
     <string name="dispositivos_conectados">DISPOSITIVOS CONECTADOS</string>
     <string name="escuchadas_recientemente">Escuchadas recientemente</string>
     <string name="filtrar_canciones_artistas_carpetas">Filtrar canciones, artistas, carpetas...</string>

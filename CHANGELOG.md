@@ -1,5 +1,22 @@
 # Historial de versiones
 
+## 2.4.12 — 5 de diciembre de 2026
+
+### Android, Windows y Web
+
+- La búsqueda «Todos» muestra canciones, videos, álbumes y sencillos, artistas y playlists. Al desplazarse, sigue cargando resultados de las distintas categorías sin repetirlos. Cada categoría tiene su propio filtro.
+- MusicBox Connect permite elegir dónde escuchar, transferir la reproducción y controlar otro dispositivo conectado a la misma cuenta.
+
+### Web
+
+- La cola se puede reordenar con ratón, gestos táctiles o teclado sin interrumpir la canción actual. El panel se desliza sin provocar saltos de diseño.
+- Las barras de volumen y progreso son blancas en tema oscuro y se pueden arrastrar. El control de volumen también está en el reproductor ampliado de móvil.
+
+### Android
+
+- La reproducción se pausa al desconectar audífonos Bluetooth para evitar que el audio salga por el altavoz. El cambio entre salidas Bluetooth conserva la reproducción.
+- Versión de aplicación `2.4.12` (`versionCode 30`).
+
 ## 2.4.11 — 1 de diciembre de 2026
 
 ### Android, Windows y Web

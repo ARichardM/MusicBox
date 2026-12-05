@@ -131,45 +131,144 @@ async function confirmAction(title, description) {
   });
 }
 
-function moveQueue(from, to) {
-  if (to < 0 || to >= state.queue.length || from === to) return;
-  const playing = state.queue[state.queueIndex];
+// Cola: se arrastra desde el asa con ratón, dedo o lápiz (punteros, no HTML5 drag), con vista previa en vivo,
+// desplazamiento automático en los bordes y reordenamiento con el teclado (flechas sobre el asa).
+const QUEUE_GRIP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M9 6.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm9-11a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z"/></svg>';
+let queueDrag = null;
+
+function moveQueue(from, to, focusGrip = false) {
+  if (from < 0 || from >= state.queue.length || to < 0 || to >= state.queue.length || from === to) return;
+  const playing = state.queueIndex;
   const [item] = state.queue.splice(from, 1);
   state.queue.splice(to, 0, item);
-  state.queueIndex = state.queue.indexOf(playing);
+  if (from === playing) state.queueIndex = to;
+  else if (from < playing && playing <= to) state.queueIndex--;
+  else if (to <= playing && playing < from) state.queueIndex++;
   renderQueue();
+  window.MusicBoxConnect?.schedulePublish?.(400);
+  window.musicboxSession?.save?.();
+  if (focusGrip) document.querySelectorAll('#queue-body .queue-grip')[to]?.focus({ preventScroll: true });
+}
+
+function beginQueueDrag(event, row, index) {
+  if (queueDrag || (event.button !== undefined && event.button > 0)) return;
+  const list = document.getElementById('queue-body');
+  const rows = [...list.querySelectorAll('.queue-row')];
+  if (rows.length < 2) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const rects = rows.map(node => node.getBoundingClientRect());
+  const step = rects.length > 1 ? rects[1].top - rects[0].top : rects[0].height;
+  const grip = event.currentTarget;
+  const drag = queueDrag = {
+    list, rows, row, index, target: index, step, grip, pointerId: event.pointerId,
+    startY: event.clientY, lastY: event.clientY, startScroll: list.scrollTop, raf: 0
+  };
+  try { grip.setPointerCapture(event.pointerId); } catch {}
+  document.body.classList.add('queue-dragging-active');
+  list.classList.add('queue-sorting');
+  row.classList.add('queue-dragging');
+  rows.forEach(node => { if (node !== row) node.classList.add('queue-shifting'); });
+  const place = () => {
+    const delta = drag.lastY - drag.startY + (list.scrollTop - drag.startScroll);
+    const limit = (rows.length - 1) * step;
+    const clamped = Math.max(-drag.index * step, Math.min(limit - drag.index * step, delta));
+    row.style.transform = `translateY(${clamped}px)`;
+    const target = Math.max(0, Math.min(rows.length - 1, Math.round(drag.index + clamped / step)));
+    if (target !== drag.target) {
+      drag.target = target;
+      rows.forEach((node, i) => {
+        if (node === row) return;
+        let shift = 0;
+        if (drag.index < target && i > drag.index && i <= target) shift = -step;
+        else if (drag.index > target && i < drag.index && i >= target) shift = step;
+        node.style.transform = shift ? `translateY(${shift}px)` : '';
+      });
+    }
+  };
+  const autoScroll = () => {
+    const box = list.getBoundingClientRect();
+    const edge = 56;
+    let speed = 0;
+    if (drag.lastY < box.top + edge) speed = -Math.ceil((box.top + edge - drag.lastY) / 4);
+    else if (drag.lastY > box.bottom - edge) speed = Math.ceil((drag.lastY - (box.bottom - edge)) / 4);
+    if (speed) { list.scrollTop += Math.max(-18, Math.min(18, speed)); place(); }
+    drag.raf = requestAnimationFrame(autoScroll);
+  };
+  drag.raf = requestAnimationFrame(autoScroll);
+  drag.onMove = e => { if (e.pointerId === drag.pointerId) { drag.lastY = e.clientY; place(); } };
+  drag.onEnd = e => {
+    if (e.pointerId !== drag.pointerId) return;
+    if (e.type === 'pointerup') {
+      drag.lastY = e.clientY;
+      place();
+    }
+    finishQueueDrag(e.type !== 'pointerup');
+  };
+  grip.addEventListener('pointermove', drag.onMove);
+  grip.addEventListener('pointerup', drag.onEnd);
+  grip.addEventListener('pointercancel', drag.onEnd);
+  grip.addEventListener('lostpointercapture', drag.onEnd);
+  place();
+}
+
+function finishQueueDrag(cancelled) {
+  const drag = queueDrag;
+  if (!drag) return;
+  queueDrag = null;
+  cancelAnimationFrame(drag.raf);
+  const { grip, rows, list } = drag;
+  grip.removeEventListener('pointermove', drag.onMove);
+  grip.removeEventListener('pointerup', drag.onEnd);
+  grip.removeEventListener('pointercancel', drag.onEnd);
+  grip.removeEventListener('lostpointercapture', drag.onEnd);
+  try { grip.releasePointerCapture(drag.pointerId); } catch {}
+  document.body.classList.remove('queue-dragging-active');
+  list.classList.remove('queue-sorting');
+  rows.forEach(node => { node.classList.remove('queue-dragging', 'queue-shifting'); node.style.transform = ''; });
+  if (!cancelled) moveQueue(drag.index, drag.target);
 }
 
 renderQueue = function () {
   const list = document.getElementById('queue-body');
+  if (queueDrag) finishQueueDrag(true);
+  if (!list || !state.queueOpen) return;
   list.replaceChildren();
   if (!state.queue.length) { list.textContent = 'La cola está vacía'; return; }
+  const fragment = document.createDocumentFragment();
   state.queue.forEach((track, index) => {
     const row = document.createElement('div');
     row.className = `row-item queue-row ${index === state.queueIndex ? 'playing' : ''}`;
-    row.draggable = true;
-    row.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', String(index)));
-    row.addEventListener('dragover', e => e.preventDefault());
-    row.addEventListener('drop', e => { e.preventDefault(); const from = Number(e.dataTransfer.getData('text/plain')); if (Number.isInteger(from)) moveQueue(from, index); });
     const play = actionButton(`Reproducir ${track.title}`, '', () => { state.queueIndex = index; playTrack(track, true); }, 'queue-track');
-    play.innerHTML = `<img src="${escapeHTML(track.thumbnail || 'logo_complete.png')}" alt=""><span><strong>${escapeHTML(track.title)}</strong><small>${escapeHTML(track.artist || '')}</small></span>`;
+    play.innerHTML = `<img src="${escapeHTML(track.thumbnail || 'logo_complete.png')}" alt="" draggable="false"><span><strong>${escapeHTML(track.title)}</strong><small>${escapeHTML(track.artist || '')}</small></span>`;
     const controls = document.createElement('div');
-    controls.className = 'row-actions';
-    const up = actionButton('Subir en la cola', 'prev_page', () => moveQueue(index, index - 1));
-    const down = actionButton('Bajar en la cola', 'next_page', () => moveQueue(index, index + 1));
-    up.disabled = index === 0;
-    down.disabled = index === state.queue.length - 1;
+    controls.className = 'row-actions queue-actions';
     const remove = actionButton('Quitar de la cola', 'close', () => {
       if (index === state.queueIndex) return;
       state.queue.splice(index, 1);
       if (index < state.queueIndex) state.queueIndex--;
       renderQueue();
+      window.MusicBoxConnect?.schedulePublish?.(400);
     });
     remove.disabled = index === state.queueIndex;
-    controls.append(up, down, remove);
+    const grip = document.createElement('button');
+    grip.type = 'button';
+    grip.className = 'queue-grip';
+    grip.title = 'Arrastra para reordenar';
+    grip.setAttribute('aria-label', `${translateText('Reordenar')} ${track.title}. ${translateText('Usa las flechas arriba y abajo')}`);
+    grip.innerHTML = QUEUE_GRIP_SVG;
+    grip.addEventListener('pointerdown', event => beginQueueDrag(event, row, index));
+    grip.addEventListener('click', event => event.stopPropagation());
+    grip.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      moveQueue(index, index + (event.key === 'ArrowUp' ? -1 : 1), true);
+    });
+    controls.append(remove, grip);
     row.append(play, controls);
-    list.append(row);
+    fragment.append(row);
   });
+  list.append(fragment);
 };
 
 async function playlistSettings(playlist) {
@@ -340,23 +439,6 @@ function setupAccessibility() {
     }
     if (e.code === 'Space' && !modal && !document.querySelector('dialog[open]') && !e.target.closest('input,textarea,select,button,[tabindex]')) { e.preventDefault(); togglePlayPause(); }
   });
-  for (const [id, label] of [['progress-wrap', 'Posición de reproducción'], ['volume-wrap', 'Volumen']]) {
-    const slider = document.getElementById(id); slider.tabIndex = 0; slider.setAttribute('role', 'slider'); slider.setAttribute('aria-label', label); slider.setAttribute('aria-valuemin', '0');
-    slider.addEventListener('keydown', e => {
-      if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
-      e.preventDefault();
-      if (id === 'progress-wrap') {
-        const max = Number(slider.getAttribute('aria-valuemax')) || 0;
-        const current = Number(slider.getAttribute('aria-valuenow')) || 0;
-        seekTo(e.key === 'Home' ? 0 : e.key === 'End' ? max : Math.max(0, Math.min(max, current + (e.key === 'ArrowRight' ? 5 : -5))));
-      } else {
-        state.volume = e.key === 'Home' ? 0 : e.key === 'End' ? 1 : Math.max(0, Math.min(1, state.volume + (e.key === 'ArrowRight' ? .05 : -.05)));
-        state.isMuted = false; audio.volume = state.volume;
-        document.getElementById('volume-fill').style.width = state.volume * 100 + '%';
-        slider.setAttribute('aria-valuenow', Math.round(state.volume * 100));
-      }
-    });
-  }
 }
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -24,7 +24,10 @@ public class DescargadorApp extends Application {
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private int startedActivities;
     private final Runnable enterBackground = () -> {
-        if (startedActivities == 0) cl.arichard.descargador.data.CloudSyncManager.setAppForeground(false);
+        if (startedActivities == 0) {
+            cl.arichard.descargador.data.CloudSyncManager.setAppForeground(false);
+            cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).setAppForeground(false);
+        }
     };
 
     @Override public void onCreate() {
@@ -35,7 +38,10 @@ public class DescargadorApp extends Application {
             @Override public void onActivityCreated(android.app.Activity activity, android.os.Bundle savedInstanceState) {}
             @Override public void onActivityStarted(android.app.Activity activity) {
                 mainHandler.removeCallbacks(enterBackground);
-                if (startedActivities++ == 0) cl.arichard.descargador.data.CloudSyncManager.setAppForeground(true);
+                if (startedActivities++ == 0) {
+                    cl.arichard.descargador.data.CloudSyncManager.setAppForeground(true);
+                    cl.arichard.descargador.data.DeviceConnectManager.getInstance(DescargadorApp.this).setAppForeground(true);
+                }
             }
             @Override public void onActivityResumed(android.app.Activity activity) {}
             @Override public void onActivityPaused(android.app.Activity activity) {}

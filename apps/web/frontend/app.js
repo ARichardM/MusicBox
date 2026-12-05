@@ -648,6 +648,7 @@ function checkAuthSession() {
     stopAccountWatch();
     for (const key of Object.keys(dirtyPreferences)) delete dirtyPreferences[key];
     revocationUnsubscribe?.(); revocationUnsubscribe = null;
+    window.MusicBoxConnect?.stop(true);
     clearTimeout(cloudSaveTimer);
     audio.pause();
     localStorage.removeItem("musicbox_user");
@@ -753,6 +754,7 @@ async function registerWebDevice(uid) {
   revocationUnsubscribe = fbDb.collection('users').doc(uid).collection('state').doc('revocations').onSnapshot(snapshot => {
     if (state.user?.uid === uid && Number(snapshot.data()?.['d_' + webDeviceId] || 0) > state.user.signedInAt) document.getElementById('logout-button').click();
   }, () => showToast('No se pudo comprobar el estado de la sesión. Revisa tu conexión.'));
+  window.MusicBoxConnect?.start(uid);
 }
 
 async function pushStateToFirestore() {
@@ -1038,6 +1040,8 @@ function setupAudioListeners() {
     setBrandMarkAnimated(true);
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
     if (state.currentTrack && !trackHasLocalVideo && !state.videoDockOpen) probeVideoClip(state.currentTrack.id);
+    window.MusicBoxConnect?.claimLocalPlayback();
+    window.MusicBoxConnect?.schedulePublish(120);
   });
 
   audio.addEventListener("waiting", event => {
@@ -1051,6 +1055,7 @@ function setupAudioListeners() {
     updatePlayPauseButton();
     setBrandMarkAnimated(false);
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+    window.MusicBoxConnect?.schedulePublish(120);
   });
 
   audio.addEventListener("ended", event => {
@@ -1111,6 +1116,7 @@ function setupAudioListeners() {
 function startSyncLoop() {
   if (syncInterval) clearInterval(syncInterval);
   syncInterval = setInterval(() => {
+    if (window.MusicBoxConnect?.isControllingRemote()) return;
     const timeline = outgoingAudio || audio;
     const current = window.musicboxSession?.pendingPosition?.() ?? (timeline.currentTime || 0);
     const duration = Number.isFinite(timeline.duration) ? timeline.duration : state.currentTrack?.duration || 0;
@@ -1155,8 +1161,12 @@ function updateMediaSessionMetadata(track) {
 // ==========================================================================
 // Reproducción mediante el motor multimedia del navegador
 // ==========================================================================
-async function playTrack(track, fromQueue = false) {
+async function playTrack(track, fromQueue = false, forceLocal = false) {
   if (!track?.id) return;
+  if (forceLocal !== true && window.MusicBoxConnect?.isControllingRemote()) {
+    if (window.MusicBoxConnect.handleRemotePlayTrack(track)) return;
+  }
+  window.MusicBoxConnect?.claimLocalPlayback();
   const generation = ++playbackGeneration;
   mediaModeChange.abort();
   mediaModeChange = new AbortController();
@@ -1212,34 +1222,98 @@ async function playTrack(track, fromQueue = false) {
   highlightPlayingTracks();
 }
 
-function togglePlayPause() {
+function togglePlayPause(forceLocal = false) {
+  const localOnly = forceLocal === true;
+  if (!localOnly && window.MusicBoxConnect?.handleRemoteTogglePlay()) return;
   const track = state.currentTrack || state.queue[0];
   if (!track) return;
-  if (!audio.getAttribute("src") || audio.error) { playTrack(track); return; }
+  if (!audio.getAttribute("src") || audio.error) { playTrack(track, false, localOnly); return; }
   wantsPlayback = audio.paused;
   if (wantsPlayback) audio.play().catch(() => {});
   else audio.pause();
 }
 
-function seekTo(seconds) {
-  if (audio.hasAttribute("src") && Number.isFinite(seconds)) audio.currentTime = seconds;
+/**
+ * Deslizador arrastrable (progreso y volumen): punteros con captura, así funciona igual con ratón, dedo y lápiz,
+ * y sigue respondiendo aunque el cursor salga de la barra. onInput(fracción) en cada movimiento; onCommit(fracción|null) al soltar.
+ */
+function bindDragSlider(wrap, { step, onInput, onCommit }) {
+  let pointerId = null;
+  const fractionOf = (event) => {
+    const rect = wrap.getBoundingClientRect();
+    return rect.width > 0 ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
+  };
+  wrap.addEventListener("pointerdown", (event) => {
+    if (pointerId !== null || (event.pointerType === "mouse" && event.button !== 0)) return;
+    pointerId = event.pointerId;
+    try { wrap.setPointerCapture(pointerId); } catch {}
+    wrap.classList.add("dragging");
+    event.preventDefault();
+    wrap.focus({ preventScroll: true });
+    onInput?.(fractionOf(event));
+  });
+  wrap.addEventListener("pointermove", (event) => {
+    if (event.pointerId === pointerId) onInput?.(fractionOf(event));
+  });
+  const finish = (event, commit) => {
+    if (event.pointerId !== pointerId) return;
+    pointerId = null;
+    wrap.classList.remove("dragging");
+    try { wrap.releasePointerCapture(event.pointerId); } catch {}
+    onCommit?.(commit ? fractionOf(event) : null);
+  };
+  wrap.addEventListener("pointerup", (event) => finish(event, true));
+  wrap.addEventListener("pointercancel", (event) => finish(event, false));
+  wrap.addEventListener("lostpointercapture", (event) => finish(event, false));
+  wrap.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowDown", "ArrowRight", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const max = Number(wrap.getAttribute("aria-valuemax"));
+    if (!(max > 0)) return;
+    const value = Number(wrap.getAttribute("aria-valuenow"));
+    const change = ["ArrowLeft", "ArrowDown"].includes(event.key) ? -step : step;
+    const target = event.key === "Home" ? 0 : event.key === "End" ? max : value + change;
+    onCommit(Math.max(0, Math.min(1, target / max)));
+  });
 }
 
-function playNext() {
+function updateVolumeUI(volume, muted) {
+  const percent = muted ? 0 : volume * 100;
+  const slider = document.getElementById("volume-wrap");
+  const fill = document.getElementById("volume-fill");
+  const icon = document.getElementById("volume-icon");
+  const iconPath = muted || percent === 0 ? "icons/volume_muted.svg" : "icons/volume.svg";
+  if (fill.style.width !== `${percent}%`) fill.style.width = `${percent}%`;
+  const value = String(Math.round(percent));
+  if (slider.getAttribute("aria-valuenow") !== value) slider.setAttribute("aria-valuenow", value);
+  if (icon.getAttribute("src") !== iconPath) icon.setAttribute("src", iconPath);
+}
+
+function seekTo(seconds, forceLocal = false) {
+  if (forceLocal !== true && window.MusicBoxConnect?.handleRemoteSeek(seconds)) return;
+  if (audio.hasAttribute("src") && Number.isFinite(seconds)) {
+    audio.currentTime = seconds;
+    window.MusicBoxConnect?.schedulePublish(180);
+  }
+}
+
+function playNext(forceLocal = false) {
+  const localOnly = forceLocal === true;
+  if (!localOnly && window.MusicBoxConnect?.handleRemoteNext()) return;
   if (state.queue.length === 0) return;
   if (state.isShuffle) {
     const candidates = state.queue.map((_, i) => i).filter(i => i !== state.queueIndex);
     const nextIdx = candidates.length ? candidates[Math.floor(Math.random() * candidates.length)] : 0;
     state.queueIndex = nextIdx;
-    playTrack(state.queue[nextIdx], true);
+    playTrack(state.queue[nextIdx], true, localOnly);
     return;
   }
   if (state.queueIndex + 1 < state.queue.length) {
     state.queueIndex++;
-    playTrack(state.queue[state.queueIndex], true);
+    playTrack(state.queue[state.queueIndex], true, localOnly);
   } else if (state.repeatMode === "all") {
     state.queueIndex = 0;
-    playTrack(state.queue[0], true);
+    playTrack(state.queue[0], true, localOnly);
   } else {
     state.isPlaying = false;
     updatePlayPauseButton();
@@ -1247,17 +1321,19 @@ function playNext() {
   }
 }
 
-function playPrevious() {
+function playPrevious(forceLocal = false) {
+  const localOnly = forceLocal === true;
+  if (!localOnly && window.MusicBoxConnect?.handleRemotePrev()) return;
   const current = audio.currentTime || 0;
   if (current > 3) {
-    seekTo(0);
+    seekTo(0, localOnly);
     return;
   }
   if (state.queueIndex > 0) {
     state.queueIndex--;
-    playTrack(state.queue[state.queueIndex], true);
+    playTrack(state.queue[state.queueIndex], true, localOnly);
   } else {
-    seekTo(0);
+    seekTo(0, localOnly);
   }
 }
 
@@ -1470,12 +1546,14 @@ async function loadHomeView() {
       <button class="search-action-btn" id="search-action-btn">Buscar</button>
     </div>
 
-    <!-- Tabs de Filtro (Todos, Canciones, Videos, Artistas) -->
+    <!-- Tabs de Filtro (Todos, Canciones, Videos, Álbumes, Artistas, Playlists) -->
     <div class="search-filter-tabs" id="search-filter-tabs" style="${state.searchQuery ? 'display:flex;' : 'display:none;'}">
       <button class="filter-tab ${state.searchFilter === 'all' ? 'active' : ''}" data-filter="all">Todos</button>
       <button class="filter-tab ${state.searchFilter === 'songs' ? 'active' : ''}" data-filter="songs">Canciones</button>
       <button class="filter-tab ${state.searchFilter === 'videos' ? 'active' : ''}" data-filter="videos">Videos</button>
+      <button class="filter-tab ${state.searchFilter === 'albums' ? 'active' : ''}" data-filter="albums">Álbumes</button>
       <button class="filter-tab ${state.searchFilter === 'artists' ? 'active' : ''}" data-filter="artists">Artistas</button>
+      <button class="filter-tab ${state.searchFilter === 'playlists' ? 'active' : ''}" data-filter="playlists">Playlists</button>
     </div>
 
     <!-- Contenedor Dinámico: Resultados de Búsqueda o Descubrimiento -->
@@ -1791,8 +1869,8 @@ async function performSearch(query, filter = "all") {
   `;
 
   try {
-    // Canciones, vídeos y «Todos» (el filtro por defecto) se piden por páginas (scroll infinito); artistas y enlaces, en una sola respuesta.
-    const paged = (filter === "songs" || filter === "videos" || filter === "all") && !/^https?:\/\//i.test(query.trim());
+    // Todos, canciones, vídeos, álbumes y playlists se piden por páginas (scroll infinito); artistas y enlaces, en una sola respuesta.
+    const paged = (filter === "songs" || filter === "videos" || filter === "albums" || filter === "playlists" || filter === "all") && !/^https?:\/\//i.test(query.trim());
     const resp = await fetch(apiUrl(paged
       ? `api/search/page?q=${encodeURIComponent(query)}&type=${filter}`
       : `api/search?q=${encodeURIComponent(query)}&type=${filter}`));
@@ -1832,11 +1910,11 @@ async function performSearch(query, filter = "all") {
     } else {
       const list = document.createElement("div");
       list.className = "tracks-list";
-      results.forEach((track) => {
-        list.appendChild(createTrackRow(track));
+      results.forEach((item) => {
+        list.appendChild(createSearchEntryRow(item, filter));
       });
       contentArea.appendChild(list);
-      if (paged && nextPage) attachSearchPaging({ list, contentArea, query, filter, generation, continuation: nextPage, seen: new Set(results.map((track) => track.id)) });
+      if (paged && nextPage) attachSearchPaging({ list, contentArea, query, filter, generation, continuation: nextPage, seen: new Set(results.map((item) => item.id || item.browse_id)) });
     }
   } catch (err) {
     if (generation !== searchGeneration || !contentArea.isConnected) return;
@@ -1845,16 +1923,68 @@ async function performSearch(query, filter = "all") {
   }
 }
 
+function createSearchEntryRow(item, filter = "all") {
+  const kind = item.kind || "song";
+  if (kind === "artist" || kind === "album" || kind === "playlist") {
+    const row = document.createElement("div");
+    row.className = "row-item row-navigable";
+    row.setAttribute("data-search-kind", kind);
+    const title = item.title || item.name || "";
+    const thumb = item.thumbnail || item.photo || "";
+    const browseId = item.browse_id || item.browseId || "";
+    const fallbackIcon = kind === "playlist" ? "icons/playlist.svg" : "icons/music.svg";
+    row.innerHTML = `
+      <div class="row-cover-wrap ${kind === 'artist' ? 'is-artist' : ''}">
+        ${thumb
+          ? `<img src="${escapeHTML(thumb)}" class="row-cover" loading="lazy" alt="${escapeHTML(title)}" />`
+          : `<div class="row-cover-fallback"><img src="${fallbackIcon}" alt="" /></div>`
+        }
+      </div>
+      <div class="row-details">
+        <div class="row-title">${escapeHTML(title)}</div>
+        <div class="row-subtitle">${escapeHTML(item.subtitle || (kind === "artist" ? "Artista" : kind === "album" ? "Álbum" : "Playlist"))}</div>
+      </div>
+      <img src="icons/forward.svg" class="row-chevron" alt="" aria-hidden="true" />
+    `;
+    row.addEventListener("click", () => {
+      if (!browseId) return;
+      if (kind === "artist") loadArtistView(browseId, title, thumb);
+      else if (kind === "album") loadAlbumView(browseId);
+      else if (kind === "playlist") loadOnlinePlaylistView(browseId, { title, artist: item.artist || item.subtitle || "", thumbnail: thumb });
+    });
+    return row;
+  }
+  const row = createTrackRow(item);
+  if (kind === "video" || filter === "videos") {
+    row.querySelector(".row-cover-wrap")?.classList.add("is-video");
+  }
+  return row;
+}
+
 // Scroll infinito de la búsqueda (como en Android): al acercarse al final se pide la página siguiente con su token.
 function attachSearchPaging(context) {
   const { list, contentArea, query, filter, generation, seen } = context;
   let continuation = context.continuation;
   let loading = false;
+  const scrollRoot = document.getElementById("main-content");
   const sentinel = document.createElement("div");
   sentinel.className = "search-more";
   sentinel.setAttribute("role", "status");
   contentArea.appendChild(sentinel);
-  const stop = () => { observer.disconnect(); sentinel.remove(); };
+  const checkScroll = () => {
+    if (loading || !continuation || !sentinel.isConnected) return;
+    if (scrollRoot) {
+      if (scrollRoot.scrollTop + scrollRoot.clientHeight >= scrollRoot.scrollHeight - 450) loadMore();
+    } else if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 450) {
+      loadMore();
+    }
+  };
+  const stop = () => {
+    observer.disconnect();
+    scrollRoot?.removeEventListener("scroll", checkScroll);
+    window.removeEventListener("scroll", checkScroll);
+    sentinel.remove();
+  };
   async function loadMore() {
     if (loading || !continuation) return;
     if (generation !== searchGeneration || !sentinel.isConnected) { stop(); return; }
@@ -1869,12 +1999,13 @@ function attachSearchPaging(context) {
       if (!response.ok) throw new Error("page");
       const page = await response.json();
       if (generation !== searchGeneration) { stop(); return; }
-      for (const track of page.items || []) {
-        if (seen.has(track.id)) continue;
-        seen.add(track.id);
-        list.appendChild(createTrackRow(track));
+      for (const item of page.items || []) {
+        const key = item.id || item.browse_id;
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        list.appendChild(createSearchEntryRow(item, filter));
       }
-      continuation = page.continuation || "";
+      continuation = page.continuation !== continuation ? (page.continuation || "") : "";
     } catch {
       failed = true;
       // Un fallo no pierde lo ya cargado: se ofrece reintentar.
@@ -1887,9 +2018,16 @@ function attachSearchPaging(context) {
     // Si la lista sigue siendo corta y el final continúa a la vista, se vuelve a evaluar.
     observer.unobserve(sentinel);
     observer.observe(sentinel);
+    requestAnimationFrame(checkScroll);
   }
-  const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) loadMore(); }, { rootMargin: "400px 0px" });
+  const observer = new IntersectionObserver(
+    (entries) => { if (entries.some((entry) => entry.isIntersecting)) loadMore(); },
+    { root: scrollRoot || null, rootMargin: "450px 0px" }
+  );
   observer.observe(sentinel);
+  scrollRoot?.addEventListener("scroll", checkScroll, { passive: true });
+  window.addEventListener("scroll", checkScroll, { passive: true });
+  requestAnimationFrame(checkScroll);
 }
 
 // --- Fila de Canción (RowItem Desktop) ---
@@ -2419,6 +2557,65 @@ async function loadAlbumView(browseId) {
   }
 }
 
+async function loadOnlinePlaylistView(browseId, fallback = {}) {
+  const container = document.getElementById("main-content");
+  container.innerHTML = `
+    <button class="icon-btn" id="online-pl-back-btn" style="margin-bottom:16px;" title="Volver">
+      <img src="icons/back.svg" alt="Volver">
+    </button>
+
+    <div class="artist-page-header">
+      <img src="${escapeHTML(fallback.thumbnail || 'logo_complete.png')}" class="album-cover" id="online-pl-cover-img" style="width:140px;height:140px;border-radius:16px;" />
+      <div class="artist-header-info">
+        <h1 class="artist-header-name" id="online-pl-title">${escapeHTML(fallback.title || 'Cargando playlist...')}</h1>
+        <div class="artist-header-subs" id="online-pl-meta">${escapeHTML(fallback.artist || '')}</div>
+        <div style="margin-top:10px;">
+          <button class="pill-btn-accent" id="online-pl-play-all-btn" style="display:none;">
+            <img src="icons/play.svg" style="width:16px;height:16px;filter:brightness(0) invert(1);" alt="">
+            <span>Reproducir playlist</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tracks-list" id="online-pl-tracks-list" style="margin-top:20px;">
+      ${Array(6).fill('<div class="row-item skeleton"></div>').join("")}
+    </div>
+  `;
+
+  document.getElementById("online-pl-back-btn").addEventListener("click", () => {
+    loadHomeView();
+  });
+
+  try {
+    const resp = await fetch(apiUrl(`api/playlist-page/${encodeURIComponent(browseId)}`));
+    const data = await resp.json();
+
+    if (data.thumbnail) document.getElementById("online-pl-cover-img").src = data.thumbnail;
+    if (data.title) document.getElementById("online-pl-title").textContent = data.title;
+    const meta = [data.artist || fallback.artist || '', data.year || ''].filter(Boolean).join(' · ');
+    if (meta) document.getElementById("online-pl-meta").textContent = meta;
+
+    const playAllBtn = document.getElementById("online-pl-play-all-btn");
+    if (data.tracks && data.tracks.length > 0) {
+      playAllBtn.style.display = "inline-flex";
+      playAllBtn.onclick = () => {
+        state.queue = [...data.tracks];
+        state.queueIndex = 0;
+        playTrack(data.tracks[0], true);
+      };
+    }
+
+    const list = document.getElementById("online-pl-tracks-list");
+    list.innerHTML = "";
+    (data.tracks || []).forEach((t) => {
+      list.appendChild(createTrackRow(t));
+    });
+  } catch (err) {
+    console.error("Error al cargar playlist:", err);
+  }
+}
+
 // --- Vista: Playlist Detalle ---
 function loadPlaylistView(playlist) {
   const container = document.getElementById("main-content");
@@ -2502,6 +2699,8 @@ function updatePlayPauseButton() {
 }
 
 function updateProgress(current, duration) {
+  // Mientras se arrastra la barra, el usuario manda: el bucle de sincronización no la pisa.
+  if (state.scrubbing) return;
   // En plena mezcla los tiempos y la barra siguen a la canción que sale hasta que termina.
   if (typeof outgoingAudio !== 'undefined' && outgoingAudio && Number.isFinite(outgoingAudio.duration)) {
     current = outgoingAudio.currentTime; duration = outgoingAudio.duration;
@@ -2712,53 +2911,80 @@ function setupUIListeners() {
   document.getElementById("next-btn").addEventListener("click", playNext);
   document.getElementById("prev-btn").addEventListener("click", playPrevious);
 
-  // Barra de Progreso Seek
+  // Barra de Progreso Seek: se arrastra (ratón, dedo o lápiz) con vista previa inmediata y se busca al soltar.
   const progressWrap = document.getElementById("progress-wrap");
-  progressWrap.addEventListener("click", (e) => {
-    const rect = progressWrap.getBoundingClientRect();
-    const pos = (e.clientX - rect.left) / rect.width;
-    const duration = Number.isFinite(audio.duration) ? audio.duration : state.currentTrack?.duration || 0;
-
-    if (duration > 0) {
-      seekTo(pos * duration);
+  const scrubDuration = () => {
+    const remote = window.MusicBoxConnect?.getControlledDevice();
+    return remote
+      ? Number(remote.durationMs || remote.track?.durationMs || 0) / 1000
+      : (Number.isFinite(audio.duration) ? audio.duration : state.currentTrack?.duration || 0);
+  };
+  bindDragSlider(progressWrap, {
+    step: 5,
+    onInput(fraction) {
+      const duration = scrubDuration();
+      if (!(duration > 0)) return;
+      state.scrubbing = true;
+      const fill = document.getElementById("progress-fill");
+      if (fill) fill.style.width = `${fraction * 100}%`;
+      const currentEl = document.getElementById("current-time");
+      if (currentEl) currentEl.textContent = formatDuration(fraction * duration);
+    },
+    onCommit(fraction) {
+      state.scrubbing = false;
+      const duration = scrubDuration();
+      if (fraction !== null && duration > 0) {
+        seekTo(fraction * duration);
+        updateProgress(fraction * duration, duration);
+      }
     }
   });
 
-  // Control de Volumen
+  // Control de Volumen: también se arrastra, con respuesta inmediata (y sin saturar a un dispositivo remoto).
   const volumeWrap = document.getElementById("volume-wrap");
-  volumeWrap.addEventListener("click", (e) => {
-    const rect = volumeWrap.getBoundingClientRect();
-    const vol = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    state.volume = vol;
-    state.isMuted = false;
+  const setVolumeFraction = (vol, final) => {
+    if (window.MusicBoxConnect?.getControlledDevice()) {
+      updateVolumeUI(vol, vol === 0);
+      if (final) window.MusicBoxConnect.handleRemoteVolume(vol);
+      return;
+    }
+    if (vol > 0) state.volume = vol;
+    state.isMuted = vol === 0;
     audio.volume = vol;
-    document.getElementById("volume-fill").style.width = `${vol * 100}%`;
-    document.getElementById("volume-icon").src = "icons/volume.svg";
+    updateVolumeUI(vol, state.isMuted);
+    if (final) window.MusicBoxConnect?.schedulePublish(250);
+  };
+  bindDragSlider(volumeWrap, {
+    step: 5,
+    onInput(fraction) { setVolumeFraction(fraction, false); },
+    onCommit(fraction) {
+      if (fraction !== null) setVolumeFraction(fraction, true);
+      else if (window.MusicBoxConnect?.getControlledDevice()) window.MusicBoxConnect.renderUI();
+      else window.MusicBoxConnect?.schedulePublish(250);
+    }
   });
 
   document.getElementById("mute-btn").addEventListener("click", () => {
+    if (window.MusicBoxConnect?.handleRemoteMute()) return;
     state.isMuted = !state.isMuted;
-    if (state.isMuted) {
-      audio.volume = 0;
-      document.getElementById("volume-fill").style.width = `0%`;
-      document.getElementById("volume-icon").src = "icons/volume_muted.svg";
-    } else {
-      audio.volume = state.volume;
-      document.getElementById("volume-fill").style.width = `${state.volume * 100}%`;
-      document.getElementById("volume-icon").src = "icons/volume.svg";
-    }
+    audio.volume = state.isMuted ? 0 : state.volume;
+    updateVolumeUI(state.volume, state.isMuted);
+    window.MusicBoxConnect?.schedulePublish(180);
   });
 
   // Aleatorio y Repetición
   const shuffleBtn = document.getElementById("shuffle-btn");
   shuffleBtn.addEventListener("click", () => {
+    if (window.MusicBoxConnect?.handleRemoteShuffle()) return;
     state.isShuffle = !state.isShuffle;
     shuffleBtn.classList.toggle("active", state.isShuffle);
     showToast(state.isShuffle ? "Aleatorio activado" : "Aleatorio desactivado");
+    window.MusicBoxConnect?.schedulePublish(180);
   });
 
   const repeatBtn = document.getElementById("repeat-btn");
   repeatBtn.addEventListener("click", () => {
+    if (window.MusicBoxConnect?.handleRemoteRepeat()) return;
     if (state.repeatMode === "off") {
       state.repeatMode = "all";
       repeatBtn.classList.add("active");
@@ -2775,7 +3001,9 @@ function setupUIListeners() {
       document.getElementById("repeat-icon").src = "icons/repeat.svg";
       showToast("Repetición desactivada");
     }
+    window.MusicBoxConnect?.schedulePublish(180);
   });
+  window.MusicBoxConnect?.bindUI();
 
   // Cajones de Letras y Cola
   const lyricsBtn = document.getElementById("lyrics-toggle-btn");
@@ -2794,6 +3022,7 @@ function setupUIListeners() {
     if (state.lyricsOpen) {
       document.getElementById("queue-drawer").classList.remove("open");
       state.queueOpen = false;
+      finishQueueDrag(true);
     }
   });
 
@@ -2821,6 +3050,7 @@ function setupUIListeners() {
   queueBtn.addEventListener("click", () => {
     state.queueOpen = !state.queueOpen;
     queueDrawer.classList.toggle("open", state.queueOpen);
+    if (!state.queueOpen) finishQueueDrag(true);
     if (state.queueOpen) {
       lyricsDrawer.classList.remove("open");
       state.lyricsOpen = false;
@@ -2832,6 +3062,7 @@ function setupUIListeners() {
   document.getElementById("close-queue-btn").addEventListener("click", () => {
     state.queueOpen = false;
     queueDrawer.classList.remove("open");
+    finishQueueDrag(true);
   });
 
   document.getElementById("clear-queue-btn").addEventListener("click", () => {

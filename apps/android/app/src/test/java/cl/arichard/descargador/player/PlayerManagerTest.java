@@ -49,31 +49,71 @@ public class PlayerManagerTest {
     }
     private void prepared() { Shadows.shadowOf(Looper.getMainLooper()).idle(); }
 
-    @Test public void disconnectingBluetoothHeadphonesPausesAfterTheRouteChangeAndPreservesTheQueue() throws Exception {
+    @Test public void disconnectingBluetoothHeadphonesPausesImmediatelyAndNeverResumesOnSpeaker() throws Exception {
         player.togglePlayPause(); prepared();
         assertTrue(player.isPlaying());
         java.lang.reflect.Field route = PlayerManager.class.getDeclaredField("routedOutputId");
         route.setAccessible(true); route.setInt(player, 77);
         player.onAudioOutputRemoved(77, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, true);
-        assertTrue(player.isPlaying());
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100));
+        // Must pause immediately (0 ms speaker leak), not keep playing for 1 second.
         assertFalse(player.isPlaying());
         int pausedPosition = player.getCurrentPosition();
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100));
+        assertFalse(player.isPlaying());
+        assertEquals(pausedPosition, player.getCurrentPosition());
         assertEquals(3, player.getQueue().size());
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350));
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
         assertEquals(pausedPosition, player.getCurrentPosition());
         assertFalse(player.isPlaying());
         player.play();
         assertTrue(player.isPlaying());
     }
 
-    @Test @Config(sdk = 24) public void switchingBluetoothOutputsKeepsPlaybackRunning() throws Exception {
+    @Test public void bluetoothScoAddedOrPresentNeverResumesMusicAfterA2dpDisconnect() throws Exception {
+        player.togglePlayPause(); prepared();
+        assertTrue(player.isPlaying());
+        java.lang.reflect.Field route = PlayerManager.class.getDeclaredField("routedOutputId");
+        route.setAccessible(true); route.setInt(player, 77);
+        context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        prepared();
+        assertFalse(player.isPlaying());
+        // A smartwatch or HFP voice profile (SCO) must not falsely resume media playback.
+        player.onAudioOutputAdded(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, true);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1200));
+        assertFalse(player.isPlaying());
+    }
+
+    @Test public void noisyBroadcastNeverResumesWithoutNewPersonalOutputEvenWhenRouteIdUnknown() throws Exception {
+        player.togglePlayPause(); prepared();
+        assertTrue(player.isPlaying());
+        java.lang.reflect.Field route = PlayerManager.class.getDeclaredField("routedOutputId");
+        route.setAccessible(true); route.setInt(player, -1);
+        context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        prepared();
+        assertFalse(player.isPlaying());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1300));
+        assertFalse(player.isPlaying());
+    }
+
+    @Test @Config(sdk = 24) public void switchingBluetoothOutputsPausesDuringSwapAndResumesCleanly() throws Exception {
         player.togglePlayPause(); prepared();
         java.lang.reflect.Field route = PlayerManager.class.getDeclaredField("routedOutputId");
         route.setAccessible(true); route.setInt(player, 77);
         player.onAudioOutputRemoved(77, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, true);
+        assertFalse(player.isPlaying());
         player.onAudioOutputAdded(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, true);
-        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100));
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350));
+        assertTrue(player.isPlaying());
+    }
+
+    @Test public void manualPlayDuringDisconnectGraceCancelsPendingPause() throws Exception {
+        player.togglePlayPause(); prepared();
+        context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        prepared();
+        assertFalse(player.isPlaying());
+        player.play();
+        assertTrue(player.isPlaying());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1200));
         assertTrue(player.isPlaying());
     }
 

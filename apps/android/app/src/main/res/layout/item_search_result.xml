@@ -85,6 +85,18 @@
         </LinearLayout>
     </LinearLayout>
 
+    <ImageView
+        android:id="@+id/imgChevronResult"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:padding="4dp"
+        android:src="@drawable/ic_arrow_back"
+        android:rotation="180"
+        app:tint="@color/text_secondary"
+        android:contentDescription="@null"
+        android:importantForAccessibility="no"
+        android:visibility="gone"/>
+
     <ImageView android:id="@+id/btnFavoriteResult" android:layout_width="38dp"
         android:layout_height="38dp" android:padding="9dp" android:src="@drawable/ic_favorite"
         android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="@string/me_gusta"/>

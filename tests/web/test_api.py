@@ -115,6 +115,34 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertNotIn('private upstream detail', response.text)
 
+    def test_web_catalog_continues_mixed_search_with_albums_and_playlists(self):
+        def row(browse_id, name):
+            return {'musicResponsiveListItemRenderer': {
+                'navigationEndpoint': {'browseEndpoint': {'browseId': browse_id}},
+                'flexColumns': [{'musicResponsiveListItemFlexColumnRenderer': {
+                    'text': {'runs': [{'text': name}]}}}],
+            }}
+
+        album = row('MPREb_example', 'Álbum de prueba')
+        playlist = row('VLPLexample', 'Playlist de prueba')
+        responses = {
+            None: [album, playlist],
+            api.ytmusic.FILTER_ALBUMS: [album],
+            api.ytmusic.FILTER_PLAYLISTS: [playlist],
+        }
+
+        def upstream(endpoint, body):
+            self.assertEqual(endpoint, 'search')
+            return {'contents': responses.get(body.get('params'), [])}
+
+        first = api.ytmusic.search_page('queen', 'all', api=upstream)
+        second = api.ytmusic.search_page('queen', 'all', first['continuation'], api=upstream)
+        third = api.ytmusic.search_page('queen', 'all', second['continuation'], api=upstream)
+        self.assertEqual([item['kind'] for item in first['items']], ['album', 'playlist'])
+        self.assertEqual([item['kind'] for item in second['items']], ['album'])
+        self.assertEqual([item['kind'] for item in third['items']], ['playlist'])
+        self.assertEqual(third['continuation'], '')
+
     def test_stream_resolution_failure_is_actionable(self):
         with patch.object(api.youtube_streams, 'resolve_stream', side_effect=RuntimeError('private upstream detail')):
             response = self.client.get('/api/stream/abcdefghijk')

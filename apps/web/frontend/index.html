@@ -10,9 +10,9 @@
   <link rel="icon" type="image/x-icon" href="favicon.ico">
   <link rel="icon" type="image/png" sizes="192x192" href="logo_cube.png">
   <link rel="apple-touch-icon" href="logo_cube.png">
-  <link rel="stylesheet" href="style.css?build=2.4.11">
-  <link rel="stylesheet" href="experience.css?build=2.4.11">
-  <link rel="stylesheet" href="pages.css?build=2.4.11">
+  <link rel="stylesheet" href="style.css?build=2.4.12">
+  <link rel="stylesheet" href="experience.css?build=2.4.12">
+  <link rel="stylesheet" href="pages.css?build=2.4.12">
 </head>
 <body>
   <!-- Pantalla de Login (Exacta a Desktop Main.qml:800-810) -->
@@ -157,7 +157,13 @@
         <div class="marquee-wrap">
           <div class="now-playing-title" id="player-title">MusicBox Web</div>
         </div>
-        <div class="now-playing-artist" id="player-artist">Selecciona una canción para escuchar</div>
+        <div class="now-playing-subrow">
+          <button type="button" class="connect-active-badge" id="connect-active-badge" hidden title="Cambiar dispositivo">
+            <img src="icons/device_desktop.svg" id="connect-badge-icon" alt="">
+            <span id="connect-badge-name"></span>
+          </button>
+          <div class="now-playing-artist" id="player-artist">Selecciona una canción para escuchar</div>
+        </div>
       </div>
       <button class="icon-btn" id="player-fav-btn" title="Favorito">
         <img src="icons/heart.svg" class="nav-icon" alt="Favorito">
@@ -185,7 +191,7 @@
 
       <div class="progress-container">
         <span class="time-label" id="current-time">0:00</span>
-        <div class="progress-bar-wrap" id="progress-wrap">
+        <div class="progress-bar-wrap" id="progress-wrap" role="slider" tabindex="0" aria-label="Posición de reproducción" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
           <div class="progress-track">
             <div class="progress-fill" id="progress-fill"><div class="progress-thumb" id="progress-thumb"></div></div>
           </div>
@@ -204,18 +210,40 @@
       <button class="control-btn" id="queue-toggle-btn" title="Cola">
         <img src="icons/queue.svg" class="nav-icon" alt="Cola">
       </button>
+      <button class="control-btn connect-btn" id="connect-toggle-btn" title="Dispositivos">
+        <img src="icons/devices.svg" id="connect-toggle-icon" class="nav-icon" alt="Dispositivos">
+        <span class="connect-status-dot" id="connect-status-dot" hidden></span>
+      </button>
       <div class="volume-container">
         <button class="icon-btn-ghost" id="mute-btn" title="Silenciar / Activar sonido">
           <img src="icons/volume.svg" id="volume-icon" class="nav-icon" alt="Volumen">
         </button>
-        <div class="volume-bar-wrap" id="volume-wrap">
+        <div class="volume-bar-wrap" id="volume-wrap" role="slider" tabindex="0" aria-label="Volumen" aria-valuemin="0" aria-valuemax="100" aria-valuenow="80">
           <div class="volume-track">
-            <div class="volume-fill" id="volume-fill" style="width: 80%;"></div>
+            <div class="volume-fill" id="volume-fill" style="width: 80%;"><div class="volume-thumb" id="volume-thumb"></div></div>
           </div>
         </div>
       </div>
     </div>
   </footer>
+
+  <!-- Popover compacto: MusicBox Connect (Dispositivos) -->
+  <div class="connect-popover" id="connect-popover" hidden role="dialog" aria-label="Dispositivos">
+    <div class="connect-popover-header">
+      <div class="connect-popover-title-wrap">
+        <img src="icons/devices.svg" class="connect-header-icon" alt="">
+        <div>
+          <div class="connect-popover-title">Dispositivos</div>
+          <div class="connect-popover-subtitle" id="connect-popover-subtitle">Escuchando en este navegador</div>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="close-connect-btn" title="Cerrar">
+        <img src="icons/close.svg" alt="">
+      </button>
+    </div>
+    <div class="connect-devices-list" id="connect-devices-list"></div>
+    <div class="connect-popover-hint" id="connect-popover-hint" hidden></div>
+  </div>
 
   <!-- Modal: Configuración (Desktop Main.qml:568-710 EXACTO) -->
   <div class="modal-backdrop" id="settings-modal" style="display:none;">
@@ -326,7 +354,7 @@
           <div class="settings-row">
             <div class="settings-info-text">
               <div class="setting-name" style="font-size:18px;">MusicBox</div>
-              <div class="setting-desc">Versión 2.4.11 Web</div>
+              <div class="setting-desc">Versión 2.4.12 Web</div>
             </div>
             <div class="badge-uptodate">
               <span class="badge-dot"></span>
@@ -447,19 +475,20 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
   <script src="runtime-config.js"></script>
-  <script src="images.js?build=2.4.11"></script>
-  <script src="core.js?build=2.4.11"></script>
-  <script src="ytmedia.js?build=2.4.11"></script>
-  <script src="app.js?build=2.4.11"></script>
-  <script src="stats.js?build=2.4.11"></script>
-  <script src="parity.js?build=2.4.11"></script>
-  <script src="i18n.js?build=2.4.11"></script>
-  <script src="experience.js?build=2.4.11"></script>
-  <script src="account.js?build=2.4.11"></script>
-  <script src="mixbar.js?build=2.4.11"></script>
-  <script src="session.js?build=2.4.11"></script>
-  <script src="pages.js?build=2.4.11"></script>
-  <script src="selects.js?build=2.4.11"></script>
-  <script src="motion.js?build=2.4.11"></script>
+  <script src="images.js?build=2.4.12"></script>
+  <script src="core.js?build=2.4.12"></script>
+  <script src="ytmedia.js?build=2.4.12"></script>
+  <script src="app.js?build=2.4.12"></script>
+  <script src="stats.js?build=2.4.12"></script>
+  <script src="parity.js?build=2.4.12"></script>
+  <script src="i18n.js?build=2.4.12"></script>
+  <script src="experience.js?build=2.4.12"></script>
+  <script src="account.js?build=2.4.12"></script>
+  <script src="connect.js?build=2.4.12"></script>
+  <script src="mixbar.js?build=2.4.12"></script>
+  <script src="session.js?build=2.4.12"></script>
+  <script src="pages.js?build=2.4.12"></script>
+  <script src="selects.js?build=2.4.12"></script>
+  <script src="motion.js?build=2.4.12"></script>
 </body>
 </html>

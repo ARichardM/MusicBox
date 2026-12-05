@@ -68,6 +68,31 @@ const server = http.createServer(async (req, res) => {
     await page.waitForFunction(() => !document.documentElement.classList.contains('player-morph') && document.body.classList.contains('player-expanded'));
     assert(await sawMorph(() => document.body.classList.remove('player-expanded')), 'Al cerrar hay transición');
     await page.waitForFunction(() => !document.body.classList.contains('player-expanded') && !document.documentElement.classList.contains('player-morph'));
+
+    await page.evaluate((songs) => {
+      state.queue = songs;
+      state.queueIndex = 1;
+    }, songs);
+    await page.locator('#queue-toggle-btn').click();
+    const grips = page.locator('#queue-body .queue-grip');
+    await grips.nth(1).press('ArrowUp');
+    assert.deepEqual(await page.evaluate(() => ({
+      order: state.queue.map((track) => track.id),
+      playing: state.queue[state.queueIndex].id,
+    })), { order: [songs[1].id, songs[0].id, songs[2].id], playing: songs[1].id });
+    assert.equal(await grips.first().evaluate((grip) => document.activeElement === grip), true);
+    await page.locator('#close-queue-btn').click();
+
+    const volume = page.locator('#volume-wrap');
+    await volume.press('End');
+    assert.equal(await page.evaluate(() => audio.volume), 1);
+    await volume.press('ArrowLeft');
+    assert.equal(await volume.getAttribute('aria-valuenow'), '95');
+    await volume.press('Home');
+    assert.equal(await page.evaluate(() => audio.volume), 0);
+    await page.locator('#mute-btn').click();
+    assert.equal(await page.evaluate(() => audio.volume), .95);
+    assert.equal(await volume.getAttribute('aria-valuenow'), '95');
     assert.deepEqual(errors, [], 'Sin errores: ' + errors.join('; '));
     console.log(JSON.stringify({ ok: true, options: items.length }));
   } finally {

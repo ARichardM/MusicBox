@@ -250,4 +250,73 @@ public class YtMusicApiTest {
         assertEquals("Siete y media en la mañana\nMi asiento toca la ventana", res.text);
         assertEquals("Fuente: LyricFind", res.source);
     }
+
+    @Test public void searchAllReturnsMixedEntitiesAndPaginatesIntoSongs() throws Exception {
+        JSONObject mixed = new JSONObject().put("contents", new JSONArray()
+                .put(new JSONObject().put("musicCardShelfRenderer", new JSONObject()
+                        .put("title", new JSONObject().put("runs", new JSONArray().put(new JSONObject().put("text", "Bad Bunny"))))
+                        .put("subtitle", new JSONObject().put("runs", new JSONArray().put(new JSONObject().put("text", "Artista"))))
+                        .put("onTap", new JSONObject().put("browseEndpoint", new JSONObject()
+                                .put("browseId", "UCiY3z8HAGD6BlSNKVn2kSvQ")
+                                .put("browseEndpointContextSupportedConfigs", new JSONObject()
+                                        .put("browseEndpointContextMusicConfig", new JSONObject().put("pageType", "MUSIC_PAGE_TYPE_ARTIST")))))))
+                .put(new JSONObject().put("musicResponsiveListItemRenderer", new JSONObject()
+                        .put("navigationEndpoint", new JSONObject().put("browseEndpoint", new JSONObject()
+                                .put("browseId", "MPREb_NMmY1n1NJFS")
+                                .put("browseEndpointContextSupportedConfigs", new JSONObject()
+                                        .put("browseEndpointContextMusicConfig", new JSONObject().put("pageType", "MUSIC_PAGE_TYPE_ALBUM")))))
+                        .put("flexColumns", new JSONArray()
+                                .put(new JSONObject().put("musicResponsiveListItemFlexColumnRenderer", new JSONObject()
+                                        .put("text", new JSONObject().put("runs", new JSONArray().put(new JSONObject().put("text", "Un Verano Sin Ti"))))))
+                                .put(new JSONObject().put("musicResponsiveListItemFlexColumnRenderer", new JSONObject()
+                                        .put("text", new JSONObject().put("runs", new JSONArray().put(new JSONObject().put("text", "Álbum • Bad Bunny • 2022")))))))))
+                .put(new JSONObject().put("musicResponsiveListItemRenderer", new JSONObject()
+                        .put("navigationEndpoint", new JSONObject().put("browseEndpoint", new JSONObject()
+                                .put("browseId", "VLPL1234567890")
+                                .put("browseEndpointContextSupportedConfigs", new JSONObject()
+                                        .put("browseEndpointContextMusicConfig", new JSONObject().put("pageType", "MUSIC_PAGE_TYPE_PLAYLIST")))))
+                        .put("flexColumns", new JSONArray()
+                                .put(new JSONObject().put("musicResponsiveListItemFlexColumnRenderer", new JSONObject()
+                                        .put("text", new JSONObject().put("runs", new JSONArray().put(new JSONObject().put("text", "Exitos Bad Bunny"))))))
+                                .put(new JSONObject().put("musicResponsiveListItemFlexColumnRenderer", new JSONObject()
+                                        .put("text", new JSONObject().put("runs", new JSONArray().put(new JSONObject().put("text", "Lista de reproducción • CubaMex")))))))))
+                .put(row("song0000001", "Ojitos Lindos")));
+
+        JSONObject songsPage = new JSONObject()
+                .put("contents", new JSONArray().put(row("song0000002", "Tití Me Preguntó")))
+                .put("continuation", new JSONObject().put("nextContinuationData", new JSONObject().put("continuation", "TOK_2")));
+
+        YtMusicApi.transport = (endpoint, body) -> {
+            if (body.has("continuation")) {
+                assertEquals("TOK_2", body.getString("continuation"));
+                return new JSONObject();
+            }
+            String params = body.optString("params");
+            if (params.startsWith("EgWKAQII")) return songsPage;
+            if (params.startsWith("EgWKAQIY") || params.startsWith("EgeKAQQo")) return mixed;
+            if (!params.isEmpty()) return new JSONObject();
+            return mixed;
+        };
+
+        YtMusicApi.SearchPage p1 = YtMusicApi.searchPage("bad bunny", "all", "", 20);
+        assertEquals(4, p1.songs.size());
+        assertEquals("artist", p1.songs.get(0).getKind());
+        assertEquals("UCiY3z8HAGD6BlSNKVn2kSvQ", p1.songs.get(0).getBrowseId());
+        assertEquals("album", p1.songs.get(1).getKind());
+        assertEquals("MPREb_NMmY1n1NJFS", p1.songs.get(1).getBrowseId());
+        assertEquals("playlist", p1.songs.get(2).getKind());
+        assertEquals("VLPL1234567890", p1.songs.get(2).getBrowseId());
+        assertEquals("song", p1.songs.get(3).getKind());
+        assertFalse(p1.continuation.isEmpty());
+
+        YtMusicApi.SearchPage p2 = YtMusicApi.searchPage("bad bunny", "all", p1.continuation, 20);
+        assertEquals(1, p2.songs.size());
+        assertEquals("song0000002", p2.songs.get(0).getId());
+        YtMusicApi.SearchPage p3 = YtMusicApi.searchPage("bad bunny", "all", p2.continuation, 20);
+        assertEquals("album", p3.songs.get(0).getKind());
+        YtMusicApi.SearchPage p4 = YtMusicApi.searchPage("bad bunny", "all", p3.continuation, 20);
+        assertEquals("playlist", p4.songs.get(0).getKind());
+        YtMusicApi.SearchPage p5 = YtMusicApi.searchPage("bad bunny", "all", p4.continuation, 20);
+        assertTrue(p5.continuation.isEmpty());
+    }
 }

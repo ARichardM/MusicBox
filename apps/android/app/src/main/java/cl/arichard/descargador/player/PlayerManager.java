@@ -220,10 +220,15 @@ public class PlayerManager {
     private boolean routedPersonalOutput;
     private boolean audioRouteChangePending;
     private boolean personalOutputAddedDuringRouteChange;
+    private boolean routeChangeFromNoisy;
+    private int removedRouteOutputId = -1;
     private final Runnable confirmAudioRouteChange = () -> {
         audioRouteChangePending = false;
-        if (hasPersonalOutputAfterRouteChange()) {
-            personalOutputAddedDuringRouteChange = false;
+        boolean resume = hasPersonalOutputAfterRouteChange();
+        personalOutputAddedDuringRouteChange = false;
+        routeChangeFromNoisy = false;
+        removedRouteOutputId = -1;
+        if (resume) {
             resumePlaybackAfterRouteChange();
             return;
         }
@@ -287,7 +292,7 @@ public class PlayerManager {
     };
 
     private boolean shouldPollProgress() {
-        return prepared && activePlayer != null && playWhenReady && !resumeOnFocusGain;
+        return prepared && activePlayer != null && playWhenReady && !resumeOnFocusGain && !audioRouteChangePending;
     }
 
     private void scheduleProgress() {
@@ -536,6 +541,40 @@ public class PlayerManager {
 
     public void playSong(Song song, List<Song> newQueue) {
         playSong(song, newQueue, true);
+    }
+
+    /** Inicia una reproducción transferida desde otro dispositivo conservando cola, posición y estado. */
+    public void playTransferred(Song song, List<Song> newQueue, int positionMs, boolean startPlaying,
+                                String sourceType, String sourceName) {
+        if (song == null) return;
+        cancelPendingAudioRouteChange();
+        setPlaybackSource(sourceType, sourceName);
+        listeningTrackPath = "";
+        playbackFailures.clear();
+        recoveryPath = "";
+        if (newQueue != null && !newQueue.isEmpty()) {
+            queueAllowsAutoplay = true;
+            autoplayGeneration++;
+            autoplayLoading = advanceWhenReady = false;
+            autoplayTriedFor = "";
+            autoplayError = "";
+            originalQueue = uniqueQueue(newQueue, song);
+            queue = new ArrayList<>(originalQueue);
+            if (shuffle) Collections.shuffle(queue);
+        }
+        resumePosition = Math.max(0, positionMs);
+        savedDuration = (int) Math.max(0L, song.getDuration());
+        currentSong = song;
+        currentIndex = indexOf(song);
+        if (currentIndex < 0) { queue.add(0, song); originalQueue.add(0, song); currentIndex = 0; }
+        else queue.set(currentIndex, song);
+        startCurrent();
+        playWhenReady = startPlaying;
+        if (!startPlaying && prepared && activePlayer != null && activePlayer.isPlaying()) {
+            activePlayer.pause();
+            notifyState();
+        }
+        notifyQueue();
     }
 
     private boolean queueAllowsAutoplay = true;
@@ -1273,7 +1312,7 @@ public class PlayerManager {
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override public void onReceive(android.content.Context ctx, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
-                scheduleAudioRouteChangeCheck();
+                scheduleAudioRouteChangeCheck(true, routedOutputId);
             }
         }
     };
@@ -1293,44 +1332,80 @@ public class PlayerManager {
 
     // These are integer comparisons; older Android versions never report the newer types.
     @android.annotation.SuppressLint("InlinedApi")
-    private static boolean isPersonalOutput(int type) {
+    private static boolean isPersonalMediaOutput(int type) {
         return type == AudioDeviceInfo.TYPE_WIRED_HEADSET || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
                 || type == AudioDeviceInfo.TYPE_USB_HEADSET || type == AudioDeviceInfo.TYPE_USB_DEVICE
-                || type == AudioDeviceInfo.TYPE_BLE_HEADSET;
+                || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                || type == AudioDeviceInfo.TYPE_HEARING_AID;
+    }
+
+    @android.annotation.SuppressLint("InlinedApi")
+    private static boolean isPersonalOutput(int type) {
+        return isPersonalMediaOutput(type) || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO;
     }
 
     void onAudioOutputRemoved(int id, int type, boolean sink) {
-        if (sink && (id == routedOutputId || (routedOutputId < 0 && isPersonalOutput(type))))
-            scheduleAudioRouteChangeCheck();
+        if (sink && (id == routedOutputId || (routedOutputId < 0 && isPersonalMediaOutput(type))))
+            scheduleAudioRouteChangeCheck(false, id);
     }
 
     void onAudioOutputAdded(int type, boolean sink) {
-        if (audioRouteChangePending && sink && isPersonalOutput(type))
+        if (audioRouteChangePending && sink && isPersonalMediaOutput(type)) {
             personalOutputAddedDuringRouteChange = true;
+            handler.removeCallbacks(confirmAudioRouteChange);
+            handler.postDelayed(confirmAudioRouteChange, 250);
+        }
     }
 
-    private void scheduleAudioRouteChangeCheck() {
-        if (!audioRouteChangePending) personalOutputAddedDuringRouteChange = false;
+    private void cancelPendingAudioRouteChange() {
+        handler.removeCallbacks(confirmAudioRouteChange);
+        audioRouteChangePending = false;
+        personalOutputAddedDuringRouteChange = false;
+        routeChangeFromNoisy = false;
+        removedRouteOutputId = -1;
+    }
+
+    private void scheduleAudioRouteChangeCheck(boolean fromNoisy, int removedId) {
+        stopCrossfade();
+        if (!audioRouteChangePending) {
+            personalOutputAddedDuringRouteChange = false;
+            routeChangeFromNoisy = false;
+            removedRouteOutputId = -1;
+        }
+        routeChangeFromNoisy |= fromNoisy;
+        if (removedId >= 0) removedRouteOutputId = removedId;
         resumeOnFocusGain = false;
         advanceWhenReady = false;
+        boolean wasPlaying = isPlaying();
         audioRouteChangePending = true;
+        // Pausar al instante evita que el audio se escape por el altavoz durante el segundo de gracia.
+        if (prepared && activePlayer != null && activePlayer.isPlaying()) {
+            activePlayer.pause();
+        }
+        if (wasPlaying) notifyState();
         handler.removeCallbacks(confirmAudioRouteChange);
         handler.postDelayed(confirmAudioRouteChange, AUDIO_ROUTE_CHANGE_GRACE_MS);
     }
 
     private boolean hasPersonalOutputAfterRouteChange() {
+        if (personalOutputAddedDuringRouteChange) return true;
+        if (routeChangeFromNoisy) return false;
         if (prepared && activePlayer != null) {
             AudioDeviceInfo device = activePlayer.getRoutedDevice();
             if (device != null) {
-                if (!isPersonalOutput(device.getType())) return false;
+                if (!isPersonalMediaOutput(device.getType())
+                        || device.getId() == removedRouteOutputId
+                        || device.getId() == routedOutputId) return false;
                 return isAudioOutputConnected(device.getId());
             }
         }
-        if (personalOutputAddedDuringRouteChange) return true;
         if (audioManager == null) return false;
-        for (AudioDeviceInfo available : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
-            if (available.isSink() && isPersonalOutput(available.getType())) return true;
+        for (AudioDeviceInfo available : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            if (!available.isSink() || !isPersonalMediaOutput(available.getType())) continue;
+            if (available.getId() == removedRouteOutputId || available.getId() == routedOutputId) continue;
+            return true;
+        }
         return false;
     }
 
@@ -1361,12 +1436,14 @@ public class PlayerManager {
             for (AudioDeviceInfo available : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
                 if (available.getId() == routedOutputId) stillConnected = true;
             if (!stillConnected) {
-                if (isPersonalOutput(device.getType())) {
-                    handler.removeCallbacks(confirmAudioRouteChange);
-                    audioRouteChangePending = false;
-                    personalOutputAddedDuringRouteChange = false;
+                if (isPersonalMediaOutput(device.getType())) {
+                    if (!audioRouteChangePending || !routeChangeFromNoisy || personalOutputAddedDuringRouteChange) {
+                        boolean shouldResume = audioRouteChangePending;
+                        cancelPendingAudioRouteChange();
+                        if (shouldResume) resumePlaybackAfterRouteChange();
+                    }
                 } else {
-                    scheduleAudioRouteChangeCheck();
+                    scheduleAudioRouteChangeCheck(false, routedOutputId);
                 }
             }
         }
@@ -1384,9 +1461,7 @@ public class PlayerManager {
     }
 
     private void unregisterNoisyReceiver() {
-        handler.removeCallbacks(confirmAudioRouteChange);
-        audioRouteChangePending = false;
-        personalOutputAddedDuringRouteChange = false;
+        cancelPendingAudioRouteChange();
         if (!noisyReceiverRegistered) return;
         try { context.unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
         if (audioManager != null) audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
@@ -1399,6 +1474,7 @@ public class PlayerManager {
     /** Llamado por MediaSessionCompat.Callback desde MusicService (audífonos, asistente, etc.) */
     public void play() {
         if (currentSong == null) return;
+        cancelPendingAudioRouteChange();
         if (!prepared || activePlayer == null) { recoveryPath = ""; playbackFailures.clear(); playWhenReady = true; startCurrent(); return; }
         if (!activePlayer.isPlaying() && requestAudioFocus()) {
             playWhenReady = true;
@@ -1413,6 +1489,7 @@ public class PlayerManager {
      */
     public void stopAndRelease() {
         stopCrossfade();
+        cancelPendingAudioRouteChange();
         autoplayGeneration++;
         autoplayLoading = advanceWhenReady = false;
         autoplayTriedFor = "";
@@ -1427,10 +1504,11 @@ public class PlayerManager {
     /** Llamado por MediaSessionCompat.Callback desde MusicService */
     public void pause() {
         stopCrossfade();
+        cancelPendingAudioRouteChange();
         playWhenReady = false;
         advanceWhenReady = false;
         resumeOnFocusGain = false;
-        if (isPlaying()) activePlayer.pause();
+        if (prepared && activePlayer != null && activePlayer.isPlaying()) activePlayer.pause();
         abandonAudioFocus();
         unregisterNoisyReceiver();
         notifyState();
@@ -1439,6 +1517,7 @@ public class PlayerManager {
     public void togglePlayPause() {
         if (currentSong == null) return;
         if (!prepared || activePlayer == null) {
+            cancelPendingAudioRouteChange();
             if (loading) playWhenReady = !playWhenReady;
             else { recoveryPath = ""; playbackFailures.clear(); startCurrent(); }
             return;
@@ -1447,6 +1526,7 @@ public class PlayerManager {
             pause();
             return;
         } else {
+            cancelPendingAudioRouteChange();
             if (requestAudioFocus()) {
                 playWhenReady = true;
                 activePlayer.play();

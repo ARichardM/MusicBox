@@ -196,54 +196,81 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
         SearchResult item = results.get(position);
         animateArrival(holder.itemView, position);
         holder.txtTitle.setText(item.getTitle());
-        holder.txtChannel.setText(item.getChannel() + " • " + item.getFormattedDuration());
+        boolean navigable = item.isNavigable();
+        boolean isArtist = "artist".equals(item.getKind());
+        if (navigable) {
+            holder.txtChannel.setText(item.getChannel());
+        } else {
+            holder.txtChannel.setText(item.getDurationSeconds() > 0
+                    ? item.getChannel() + " • " + item.getFormattedDuration()
+                    : item.getChannel());
+        }
 
-        // Canciones: marco cuadrado (la portada del álbum). Videos: 16:9. En "Todo" se distingue por la imagen.
+        // Artistas: marco circular. Canciones/álbumes/playlists: cuadrado. Videos: 16:9.
         float density = context.getResources().getDisplayMetrics().density;
-        boolean wide = "videos".equals(filter) || ("all".equals(filter) && item.getThumbnailUrl() != null
-                && item.getThumbnailUrl().contains("ytimg.com/vi/"));
+        boolean wide = !navigable && ("videos".equals(filter) || "video".equals(item.getKind())
+                || ("all".equals(filter) && item.getThumbnailUrl() != null && item.getThumbnailUrl().contains("ytimg.com/vi/")));
         ViewGroup.LayoutParams frame = holder.thumbFrame.getLayoutParams();
         int frameWidth = Math.round((wide ? 110 : 62) * density);
         if (frame.width != frameWidth) { frame.width = frameWidth; holder.thumbFrame.setLayoutParams(frame); }
+        holder.circularThumb = isArtist;
+        holder.thumbFrame.invalidateOutline();
         ImageLoader.getInstance().load(item.getThumbnailUrl(), holder.imgThumbnail);
 
-        boolean isDownloading = downloadingIds.contains(item.getId());
-        String normalizedTitle = normalize(item.getTitle());
-        boolean isDownloaded = downloadedIds.contains(item.getId()) || (!normalizedTitle.isEmpty() && downloadedTitles.contains(normalizedTitle));
-
-        holder.imgDownloaded.animate().cancel();
-        holder.imgDownloaded.setRotation(0f);
-        if (isDownloading) {
-            Float fraction = downloadProgress.get(item.getId());
-            holder.progressDownload.setProgress(fraction == null ? -1f : fraction);
-            holder.progressDownload.setActive(true);
+        if (navigable) {
+            holder.imgDownloaded.animate().cancel();
             holder.imgDownloaded.setVisibility(View.GONE);
-        } else {
             holder.progressDownload.setActive(false);
-            if (isDownloaded) {
-                holder.imgDownloaded.setVisibility(View.VISIBLE);
-                if (justCompletedIds.remove(item.getId())) {
-                    cl.arichard.descargador.util.DownloadMark.reveal(holder.imgDownloaded);
-                } else {
-                    holder.imgDownloaded.setScaleX(1f);
-                    holder.imgDownloaded.setScaleY(1f);
-                    holder.imgDownloaded.setAlpha(1f);
-                }
-            } else {
+            if (holder.downloadMarkSlot != null) holder.downloadMarkSlot.setVisibility(View.GONE);
+            holder.btnFavorite.setVisibility(View.GONE);
+            holder.btnMore.setVisibility(View.GONE);
+            if (holder.imgChevron != null) holder.imgChevron.setVisibility(View.VISIBLE);
+        } else {
+            holder.btnFavorite.setVisibility(View.VISIBLE);
+            holder.btnMore.setVisibility(View.VISIBLE);
+            if (holder.imgChevron != null) holder.imgChevron.setVisibility(View.GONE);
+            boolean isDownloading = downloadingIds.contains(item.getId());
+            String normalizedTitle = normalize(item.getTitle());
+            boolean isDownloaded = downloadedIds.contains(item.getId()) || (!normalizedTitle.isEmpty() && downloadedTitles.contains(normalizedTitle));
+
+            holder.imgDownloaded.animate().cancel();
+            holder.imgDownloaded.setRotation(0f);
+            if (isDownloading) {
+                Float fraction = downloadProgress.get(item.getId());
+                holder.progressDownload.setProgress(fraction == null ? -1f : fraction);
+                holder.progressDownload.setActive(true);
                 holder.imgDownloaded.setVisibility(View.GONE);
+            } else {
+                holder.progressDownload.setActive(false);
+                if (isDownloaded) {
+                    holder.imgDownloaded.setVisibility(View.VISIBLE);
+                    if (justCompletedIds.remove(item.getId())) {
+                        cl.arichard.descargador.util.DownloadMark.reveal(holder.imgDownloaded);
+                    } else {
+                        holder.imgDownloaded.setScaleX(1f);
+                        holder.imgDownloaded.setScaleY(1f);
+                        holder.imgDownloaded.setAlpha(1f);
+                    }
+                } else {
+                    holder.imgDownloaded.setVisibility(View.GONE);
+                }
             }
+            if (holder.downloadMarkSlot != null) {
+                holder.downloadMarkSlot.setVisibility(isDownloading || isDownloaded ? View.VISIBLE : View.GONE);
+            }
+            boolean favorite = PlaylistManager.getInstance(context).isOnlineTrackInPlaylist("Favoritos", item.getId());
+            holder.btnFavorite.setImageResource(favorite ? R.drawable.ic_favorite_filled : R.drawable.ic_favorite);
         }
-        if (holder.downloadMarkSlot != null) {
-            holder.downloadMarkSlot.setVisibility(isDownloading || isDownloaded ? View.VISIBLE : View.GONE);
-        }
-        boolean favorite = PlaylistManager.getInstance(context).isOnlineTrackInPlaylist("Favoritos", item.getId());
-        holder.btnFavorite.setImageResource(favorite ? R.drawable.ic_favorite_filled : R.drawable.ic_favorite);
 
         holder.btnMore.setOnClickListener(v -> {
-            if (listener != null) listener.onMoreClick(item, holder.btnMore);
+            if (!navigable && listener != null) listener.onMoreClick(item, holder.btnMore);
         });
 
-        holder.btnPlay.setOnClickListener(v -> { if (listener != null) listener.onPlayClick(item); });
+        holder.btnPlay.setOnClickListener(v -> {
+            if (listener == null) return;
+            if (navigable) listener.onItemClick(item);
+            else listener.onPlayClick(item);
+        });
         cl.arichard.descargador.util.SafeTap.install(holder.btnPlay);
         cl.arichard.descargador.util.SafeTap.install(holder.btnFavorite);
         cl.arichard.descargador.util.SafeTap.install(holder.btnMore);
@@ -311,20 +338,22 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
         TextView txtTitle;
         TextView txtChannel;
         View btnMore;
-        ImageView btnPlay, btnFavorite, imgDownloaded;
+        ImageView btnPlay, btnFavorite, imgDownloaded, imgChevron;
         cl.arichard.descargador.util.LoadingRingView progressDownload;
 
         View thumbFrame, downloadMarkSlot;
+        boolean circularThumb;
 
         public ViewHolder(@NonNull View itemView) {
             super(itemView);
             thumbFrame = itemView.findViewById(R.id.thumbFrame);
             downloadMarkSlot = itemView.findViewById(R.id.downloadMarkSlotResult);
-            // Esquinas redondeadas del marco de la portada (recorta también la marca de descarga y el botón).
+            // Esquinas redondeadas del marco de la portada (o círculo para artistas).
             final float radius = 10 * itemView.getResources().getDisplayMetrics().density;
             thumbFrame.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                    float r = circularThumb ? Math.min(view.getWidth(), view.getHeight()) / 2f : radius;
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
                 }
             });
             thumbFrame.setClipToOutline(true);
@@ -335,6 +364,7 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
             btnPlay = itemView.findViewById(R.id.btnPlayResult);
             btnFavorite = itemView.findViewById(R.id.btnFavoriteResult);
             imgDownloaded = itemView.findViewById(R.id.imgDownloadedResult);
+            imgChevron = itemView.findViewById(R.id.imgChevronResult);
             progressDownload = itemView.findViewById(R.id.progressDownloadResult);
         }
     }

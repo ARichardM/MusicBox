@@ -58,17 +58,23 @@
                         android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textColor="@color/text_muted" android:textSize="12sp"/>
                 </LinearLayout>
-                <LinearLayout android:id="@+id/searchFilterRow" android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:layout_marginTop="9dp" android:orientation="horizontal" android:visibility="gone">
-                    <TextView android:id="@+id/chipSearchAll" android:layout_width="wrap_content" android:layout_height="34dp" android:gravity="center"
-                        android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/filtro_todos" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
-                    <TextView android:id="@+id/chipSearchSongs" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
-                        android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/canciones" android:textSize="13sp" android:background="@drawable/bg_chip_active" android:textColor="@color/chip_active_text"/>
-                    <TextView android:id="@+id/chipSearchVideos" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
-                        android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/videos" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
-                    <TextView android:id="@+id/chipSearchArtists" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
-                        android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/artistas" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
-                </LinearLayout>
+                <HorizontalScrollView android:id="@+id/searchFilterRow" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="9dp" android:scrollbars="none" android:visibility="gone">
+                    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal">
+                        <TextView android:id="@+id/chipSearchAll" android:layout_width="wrap_content" android:layout_height="34dp" android:gravity="center"
+                            android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/filtro_todos" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
+                        <TextView android:id="@+id/chipSearchSongs" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
+                            android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/canciones" android:textSize="13sp" android:background="@drawable/bg_chip_active" android:textColor="@color/chip_active_text"/>
+                        <TextView android:id="@+id/chipSearchVideos" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
+                            android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/videos" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
+                        <TextView android:id="@+id/chipSearchAlbums" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
+                            android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/albumes" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
+                        <TextView android:id="@+id/chipSearchArtists" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
+                            android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/artistas" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
+                        <TextView android:id="@+id/chipSearchPlaylists" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="8dp" android:gravity="center"
+                            android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/playlists" android:textSize="13sp" android:background="@drawable/bg_chip_inactive" android:textColor="@color/text_primary"/>
+                    </LinearLayout>
+                </HorizontalScrollView>
             </LinearLayout>
 
             <!-- Dynamic content area -->
@@ -650,32 +656,47 @@
                 </androidx.cardview.widget.CardView>
                 <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:layout_marginStart="12dp"
-                    android:layout_marginEnd="8dp" android:orientation="vertical">
+                    android:layout_marginEnd="6dp" android:orientation="vertical">
                     <TextView android:id="@+id/txtMiniTitle"
                         android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:textColor="@color/text_primary" android:textSize="14sp"
                         android:textStyle="bold" android:singleLine="true" android:ellipsize="marquee"/>
-                    <TextView android:id="@+id/txtMiniArtist"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:textColor="@color/text_secondary" android:textSize="12sp"
-                        android:singleLine="true"/>
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:orientation="horizontal" android:gravity="center_vertical">
+                        <ImageView android:id="@+id/imgMiniDeviceIcon"
+                            android:layout_width="13dp" android:layout_height="13dp"
+                            android:layout_marginEnd="4dp"
+                            android:src="@drawable/ic_device_desktop"
+                            app:tint="?attr/colorPrimary"
+                            android:visibility="gone"
+                            android:importantForAccessibility="no"/>
+                        <TextView android:id="@+id/txtMiniArtist"
+                            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                            android:textColor="@color/text_secondary" android:textSize="12sp"
+                            android:singleLine="true" android:ellipsize="end"/>
+                    </LinearLayout>
                 </LinearLayout>
                 </LinearLayout>
                 </FrameLayout>
-                <FrameLayout android:layout_width="42dp" android:layout_height="42dp">
+                <ImageView android:id="@+id/btnMiniConnect"
+                    android:layout_width="34dp" android:layout_height="40dp" android:padding="7dp"
+                    android:src="@drawable/ic_devices" app:tint="@color/text_secondary"
+                    android:contentDescription="@string/dispositivos"
+                    android:background="?attr/selectableItemBackgroundBorderless"/>
+                <FrameLayout android:layout_width="40dp" android:layout_height="40dp">
                     <ImageView android:contentDescription="@string/reproducir" android:id="@+id/btnMiniPlayPause"
-                        android:layout_width="match_parent" android:layout_height="match_parent" android:padding="9dp"
+                        android:layout_width="match_parent" android:layout_height="match_parent" android:padding="8dp"
                         android:src="@drawable/ic_play_arrow" app:tint="@color/text_primary"
                         android:background="?attr/selectableItemBackgroundBorderless"/>
                     <cl.arichard.descargador.util.LoadingRingView android:id="@+id/miniLoadingRing"
-                        android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center"/>
+                        android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center"/>
                 </FrameLayout>
                 <ImageView android:id="@+id/btnMiniQueue"
-                    android:layout_width="38dp" android:layout_height="42dp" android:padding="8dp"
+                    android:layout_width="34dp" android:layout_height="40dp" android:padding="7dp"
                     android:src="@drawable/ic_queue" app:tint="@color/text_primary"
                     android:contentDescription="@string/abrir_cola" android:background="?attr/selectableItemBackgroundBorderless"/>
                 <ImageView android:contentDescription="@string/siguiente" android:id="@+id/btnMiniNext"
-                    android:layout_width="38dp" android:layout_height="38dp" android:padding="8dp"
+                    android:layout_width="34dp" android:layout_height="38dp" android:padding="7dp"
                     android:src="@drawable/ic_skip_next" app:tint="@color/text_secondary"
                     android:background="?attr/selectableItemBackgroundBorderless"/>
             </LinearLayout>

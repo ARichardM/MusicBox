@@ -1,0 +1,216 @@
+"""Tests for Desktop MusicBox Connect controller and protocol interoperability."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+
+from PySide6.QtWidgets import QApplication
+
+DESKTOP_DIR = Path(__file__).resolve().parents[2] / "apps" / "desktop"
+if str(DESKTOP_DIR) not in sys.path:
+    sys.path.insert(0, str(DESKTOP_DIR))
+
+import connect_controller as cc
+
+
+class _FakeCloud:
+    def __init__(self):
+        self.id_token = "tok"
+        self.user = {"uid": "u1"}
+        self.patches = []
+        self.doc = {}
+
+    def load_connect(self):
+        return dict(self.doc)
+
+    def patch_connect(self, fields):
+        self.patches.append(dict(fields))
+        self.doc.update(fields)
+
+
+class ConnectControllerTests(unittest.TestCase):
+    def test_platform_differentiation_and_protocol_parsing(self):
+        now_ms = int(time.time() * 1000)
+        self.assertEqual(cc.normalize_platform("Android"), cc.PLATFORM_ANDROID)
+        self.assertEqual(cc.normalize_platform("Windows"), cc.PLATFORM_WINDOWS)
+        self.assertEqual(cc.normalize_platform("Web"), cc.PLATFORM_WEB)
+        self.assertEqual(len({cc.platform_icon("android"), cc.platform_icon("windows"), cc.platform_icon("web")}), 3)
+
+        android_dev = {
+            "id": "phone-1",
+            "name": "Samsung S24",
+            "platform": "android",
+            "online": True,
+            "active": True,
+            "playing": True,
+            "positionMs": 10_000,
+            "durationMs": 120_000,
+            "updatedAt": now_ms - 4_000,
+            "heartbeatAt": now_ms - 4_000,
+            "track": {"videoId": "dQw4w9WgXcQ", "title": "Song A", "artist": "Artist A", "durationMs": 120_000},
+        }
+        stale_web = {
+            "id": "web-old",
+            "name": "Old Browser",
+            "platform": "web",
+            "online": True,
+            "heartbeatAt": now_ms - 90_000,
+        }
+        cmd = {
+            "cmdId": "cmd-99",
+            "fromId": "phone-1",
+            "fromName": "Samsung S24",
+            "fromPlatform": "android",
+            "action": "pause",
+            "sentAt": now_ms - 1_500,
+        }
+        fields = {
+            "activeDeviceId": "phone-1",
+            "activeUpdatedAt": now_ms - 4_000,
+            "dev_phone-1": json.dumps(android_dev),
+            "dev_web-old": json.dumps(stale_web),
+            "cmd_win-1": json.dumps(cmd),
+        }
+
+        parsed = cc.parse_connect_document(fields, "win-1", now_ms)
+        self.assertEqual(len(parsed["devices"]), 1)
+        self.assertEqual(parsed["devices"][0]["id"], "phone-1")
+        self.assertEqual(cc.estimated_position_ms(parsed["devices"][0], now_ms), 14_000)
+        self.assertTrue(cc.should_execute_command(parsed["command"], "win-1", "", now_ms))
+        self.assertFalse(cc.should_execute_command(parsed["command"], "win-1", "cmd-99", now_ms))
+        self.assertFalse(cc.should_execute_command(parsed["command"], "phone-1", "", now_ms))
+
+    def test_controller_auto_attaches_controls_remote_and_transfers(self):
+        app = QApplication.instance() or QApplication([])
+        cloud = _FakeCloud()
+        executed = []
+        transferred = []
+        paused_local = []
+        local_state = {
+            "playing": False,
+            "loading": False,
+            "positionMs": 0,
+            "durationMs": 0,
+            "volume": 0.8,
+            "muted": False,
+            "shuffle": False,
+            "repeat": 1,
+            "sourceType": "songs",
+            "sourceName": "",
+            "track": None,
+            "queue": [],
+            "queueIndex": 0,
+        }
+
+        ctrl = cc.ConnectController(
+            cloud,
+            "win-1",
+            lambda: dict(local_state),
+            lambda cmd: executed.append(cmd),
+        )
+        ctrl._patch_async = cloud.patch_connect
+        ctrl._active = True
+
+        now_ms = int(time.time() * 1000)
+        phone_dev = {
+            "id": "phone-1",
+            "name": "Galaxy S24",
+            "platform": "android",
+            "online": True,
+            "active": True,
+            "playing": True,
+            "positionMs": 25_000,
+            "durationMs": 180_000,
+            "volume": 0.75,
+            "updatedAt": now_ms - 2_000,
+            "heartbeatAt": now_ms - 2_000,
+            "track": {"videoId": "abcDEF12345", "title": "Remote Hit", "artist": "Band", "durationMs": 180_000},
+            "queue": [{"videoId": "abcDEF12345", "title": "Remote Hit", "artist": "Band", "durationMs": 180_000}],
+            "queueIndex": 0,
+        }
+        ctrl._apply_snapshot({
+            "activeDeviceId": "phone-1",
+            "activeUpdatedAt": now_ms - 2_000,
+            "dev_phone-1": json.dumps(phone_dev),
+        })
+
+        self.assertTrue(ctrl.is_controlling_remote())
+        self.assertEqual(ctrl.controlled_device()["id"], "phone-1")
+        self.assertEqual(ctrl.remote_track()["title"], "Remote Hit")
+        self.assertTrue(ctrl.remote_playing())
+
+        ctrl.toggle_remote_playback()
+        self.assertFalse(ctrl.remote_playing())
+        self.assertEqual(json.loads(cloud.doc["cmd_phone-1"])["action"], "pause")
+
+        ctrl.select_device("win-1", lambda: paused_local.append(True), lambda d: transferred.append(d))
+        self.assertFalse(ctrl.is_controlling_remote())
+        self.assertEqual(len(transferred), 1)
+        self.assertEqual(transferred[0]["track"]["videoId"], "abcDEF12345")
+        self.assertEqual(json.loads(cloud.doc["cmd_phone-1"])["action"], "stop_transfer")
+
+        local_state["playing"] = True
+        local_state["positionMs"] = 55_000
+        local_state["track"] = {"videoId": "abcDEF12345", "title": "Remote Hit", "artist": "Band", "durationMs": 180_000, "localOnly": False}
+        local_state["queue"] = [local_state["track"]]
+        ctrl.select_device("phone-1", lambda: paused_local.append(True), lambda d: transferred.append(d))
+        self.assertEqual(len(paused_local), 1)
+        self.assertTrue(ctrl.is_controlling_remote())
+        transfer_cmd = json.loads(cloud.doc["cmd_phone-1"])
+        self.assertEqual(transfer_cmd["action"], "transfer_here")
+        self.assertEqual(transfer_cmd["positionMs"], 55_000)
+        self.assertEqual(transfer_cmd["track"]["videoId"], "abcDEF12345")
+        ctrl.stop(mark_offline=False)
+        app.processEvents()
+
+    def test_qml_connect_button_and_popup_open_without_errors(self):
+        import tempfile
+        from PySide6.QtCore import QMetaObject, QObject, QSettings, Qt, QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from PySide6.QtQuickControls2 import QQuickStyle
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        import musicbox_desktop as module
+
+        app = QApplication.instance() or QApplication([])
+        QQuickStyle.setStyle("Material")
+        with tempfile.TemporaryDirectory(prefix="musicbox-connect-qml-") as tmp:
+            settings = QSettings(str(Path(tmp) / "settings.ini"), QSettings.IniFormat)
+            bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            warnings = []
+            engine = QQmlApplicationEngine()
+            engine.warnings.connect(lambda items: warnings.extend(w.toString() for w in items))
+            engine.rootContext().setContextProperty("musicbox", bridge)
+            downloads = module.DownloadsController(bridge)
+            bridge.downloads = downloads
+            engine.rootContext().setContextProperty("downloads", downloads)
+            engine.addImageProvider("importer", module.ImporterImageProvider(downloads.importer))
+            engine.load(QUrl.fromLocalFile(str(DESKTOP_DIR / "ui" / "Main.qml")))
+            self.assertTrue(engine.rootObjects(), warnings)
+            root = engine.rootObjects()[0]
+            QTest.qWaitForWindowExposed(root, 2000)
+            connect_btn = root.findChild(QObject, "connectButton")
+            connect_popup = root.findChild(QObject, "connectPopup")
+            self.assertIsNotNone(connect_btn)
+            self.assertIsNotNone(connect_popup)
+            QMetaObject.invokeMethod(connect_popup, "open", Qt.DirectConnection)
+            QTest.qWait(250)
+            self.assertEqual(warnings, [])
+            self.assertTrue(connect_popup.property("visible"))
+            QMetaObject.invokeMethod(connect_popup, "close", Qt.DirectConnection)
+            QTest.qWait(250)
+            self.assertFalse(connect_popup.property("visible"))
+            bridge._listening_timer.stop()
+            bridge._device_timer.stop()
+            bridge._connect.stop(mark_offline=False)
+            root.close()
+            engine.deleteLater()
+            app.processEvents()
+
+
+if __name__ == "__main__":
+    unittest.main()

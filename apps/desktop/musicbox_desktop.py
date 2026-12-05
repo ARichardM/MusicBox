@@ -42,6 +42,7 @@ import youtube_streams
 from app_paths import CODE_DIR, DATA_ROOT, DEFAULT_DOWNLOAD_DIR, worker_command
 from historial import DownloadHistory
 from musicbox_cloud import FirebaseDesktopClient
+import connect_controller
 from click_stats import ClickStats, song_key
 import ytmusic
 from recommendations import PER_SEED, Recommender, pick_autoplay, playlist_seeds
@@ -124,6 +125,7 @@ class MusicBoxBridge(QObject):
     downloadFilesChanged = Signal()
     downloadLogChanged = Signal()
     playerChanged = Signal()
+    connectChanged = Signal()
     _waveReady = Signal(str, object)
     sidebarChanged = Signal()
     authChanged = Signal()
@@ -227,6 +229,17 @@ class MusicBoxBridge(QObject):
             self._clicks_stats = ClickStats(self._device_id)
         self._recorded_source = ""
         self._cloud = FirebaseDesktopClient(self._settings.value("firebaseRefreshToken", "", str))
+        self._connect = connect_controller.ConnectController(
+            self._cloud,
+            self._device_id,
+            self._connect_local_state,
+            self._execute_connect_command,
+            notice_fn=lambda msg, kind="info": self._show_notice(msg, kind=kind),
+            tr_fn=i18n.tr,
+            parent=self,
+        )
+        self._connect.stateChanged.connect(self._on_connect_changed)
+        self._connect.progressTick.connect(self.playerChanged.emit)
         self._user = {}
         self._auth_busy = bool(self._cloud.refresh_token)
         self._auth_error = ""
@@ -477,7 +490,7 @@ class MusicBoxBridge(QObject):
     def searchLoadingMore(self):
         return self._search_loading_more
 
-    SEARCH_FILTERS = ("all", "songs", "videos", "artists")
+    SEARCH_FILTERS = ("all", "songs", "videos", "albums", "artists", "playlists")
 
     @Property(str, notify=searchFilterChanged)
     def searchFilter(self):
@@ -486,7 +499,7 @@ class MusicBoxBridge(QObject):
 
     @Slot(str)
     def setSearchFilter(self, value):
-        """Canciones, Videos o Artistas, como YouTube Music; repite la búsqueda en curso con el filtro nuevo."""
+        """Todos, Canciones, Videos, Álbumes, Artistas o Playlists; repite la búsqueda en curso con el filtro nuevo."""
         if value not in self.SEARCH_FILTERS or value == self.searchFilter:
             return
         self._settings.setValue("searchFilter", value)
@@ -499,17 +512,16 @@ class MusicBoxBridge(QObject):
         return self._search_catalog_page(query, kind)[0]
 
     def _search_catalog_page(self, query, kind):
-        """Como _search_catalog, pero devuelve también el token de la página siguiente (canciones y videos)."""
+        """Como _search_catalog, pero devuelve también el token de la página siguiente."""
         try:
             if kind == "artists":
                 return [{"kind": "artist", "name": artist["name"], "browseId": artist["browse_id"], "photo": artist["photo"]}
                         for artist in ytmusic.search_artists(query)[:24]], ""
-            # Canciones, videos y «Todos» van por páginas; «Todos» continúa después con la lista de canciones.
-            page = ytmusic.search_page(query, kind if kind in ("songs", "videos", "all") else "songs")
-            if page["items"]:
+            page = ytmusic.search_page(query, kind if kind in self.SEARCH_FILTERS else "songs")
+            if page["items"] or kind in ("albums", "playlists"):
                 return page["items"], page["continuation"]
         except Exception:
-            if kind == "artists":
+            if kind in ("artists", "albums", "playlists"):
                 raise
         results = []
         for item in youtube_streams.search(query, self._extract_info, 12):
@@ -530,6 +542,7 @@ class MusicBoxBridge(QObject):
     def flushListening(self):
         self._sample_listening()
         if hasattr(self, "_crossfade"): self._crossfade.cancel()
+        if getattr(self, "_connect", None): self._connect.stop(mark_offline=True)
         self._save_playback_session()
         self._save_clicks()
         self._settings.sync()
@@ -650,6 +663,9 @@ class MusicBoxBridge(QObject):
     @Property(str, notify=artistChanged)
     def albumThumbnail(self): return self._album.get("thumbnail", "")
 
+    @Property(str, notify=artistChanged)
+    def albumKind(self): return self._album.get("kind", "album")
+
     @Property("QVariantList", notify=artistChanged)
     def albumTracks(self): return self._album.get("tracks", [])
 
@@ -739,12 +755,40 @@ class MusicBoxBridge(QObject):
             return
         self._album_gen += 1
         generation = self._album_gen
-        self._album_open, self._album_loading, self._album = True, True, {}
+        self._album_open, self._album_loading, self._album = True, True, {"kind": "album"}
         self.artistChanged.emit()
 
         def worker():
             try:
                 page = ytmusic.album_page(browse_id)
+                page.setdefault("kind", "album")
+            except Exception:
+                page = {}
+            self._albumReady.emit(page, generation)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    @Slot(str)
+    @Slot(str, str, str, str)
+    def openOnlinePlaylist(self, browse_id, title="", subtitle="", thumbnail=""):
+        if not browse_id:
+            return
+        self._album_gen += 1
+        generation = self._album_gen
+        self._album_open, self._album_loading = True, True
+        self._album = {"browse_id": browse_id, "title": title, "artist": subtitle, "year": "", "thumbnail": thumbnail, "kind": "playlist", "tracks": []}
+        self.artistChanged.emit()
+
+        def worker():
+            try:
+                page = ytmusic.playlist_page(browse_id)
+                if not page.get("title") and title:
+                    page["title"] = title
+                if not page.get("thumbnail") and thumbnail:
+                    page["thumbnail"] = thumbnail
+                if not page.get("artist") and subtitle:
+                    page["artist"] = subtitle
+                page["kind"] = "playlist"
             except Exception:
                 page = {}
             self._albumReady.emit(page, generation)
@@ -899,6 +943,12 @@ class MusicBoxBridge(QObject):
         queue = [dict(track) for track in (tracks or []) if track.get("url")]
         if not queue or not 0 <= index < len(queue):
             return
+        connect = getattr(self, "_connect", None)
+        if connect and connect.is_controlling_remote():
+            if connect.play_track_on_remote(queue[index], queue, index, "search", ""):
+                return
+        if connect:
+            connect.claim_local_playback()
         self._playback_origin = ("", "")
         self._queue_artist = ""
         self._video_local = None
@@ -1688,6 +1738,8 @@ class MusicBoxBridge(QObject):
 
     @Property("QVariantMap", notify=playerChanged)
     def currentTrack(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_track()
         # En plena mezcla, título y portada cambian a mitad; hasta entonces se muestra la canción que sale.
         return self._crossfade.held or self._current
 
@@ -1698,16 +1750,27 @@ class MusicBoxBridge(QObject):
     def queueIndex(self): return self._online_index if self._online_queue_active() else self._queue_index
 
     @Property(int, notify=playerChanged)
-    def repeatMode(self): return self._repeat_mode
+    def repeatMode(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_repeat()
+        return self._repeat_mode
 
     @Property(bool, notify=playerChanged)
-    def shuffleOn(self): return self._shuffle
+    def shuffleOn(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_shuffle()
+        return self._shuffle
 
     @Property(bool, notify=playerChanged)
-    def playing(self): return self._player.playbackState() == QMediaPlayer.PlayingState
+    def playing(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_playing()
+        return self._player.playbackState() == QMediaPlayer.PlayingState
 
     @Property(bool, notify=playerChanged)
     def playerLoading(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_loading()
         status = self._player.mediaStatus()
         return self._stream_resolving or status == QMediaPlayer.LoadingMedia or (
             self.playing and status in (QMediaPlayer.StalledMedia, QMediaPlayer.BufferingMedia))
@@ -1727,14 +1790,210 @@ class MusicBoxBridge(QObject):
 
     @Property(int, notify=playerChanged)
     def playerPosition(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_position_ms()
         # En plena mezcla la barra y los tiempos siguen a la canción que sale hasta que termina.
         outgoing = self._crossfade.outgoing
         return outgoing.position() if outgoing is not None else self._player.position()
 
     @Property(int, notify=playerChanged)
     def playerDuration(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_duration_ms()
         outgoing = self._crossfade.outgoing
         return outgoing.duration() if outgoing is not None else self._player.duration()
+
+    # ---- MusicBox Connect (control y cambio de dispositivo) ----
+
+    def _on_connect_changed(self):
+        self.connectChanged.emit()
+        self.playerChanged.emit()
+
+    @Property("QVariantList", notify=connectChanged)
+    def connectDevices(self):
+        return self._connect.ui_devices() if getattr(self, "_connect", None) else []
+
+    @Property(bool, notify=connectChanged)
+    def connectRemoteActive(self):
+        return bool(getattr(self, "_connect", None) and self._connect.is_controlling_remote())
+
+    @Property(str, notify=connectChanged)
+    def connectDeviceName(self):
+        remote = self._connect.controlled_device() if getattr(self, "_connect", None) else None
+        if remote:
+            return str(remote.get("name") or "")
+        return self._connect.device_name if getattr(self, "_connect", None) else ""
+
+    @Property(str, notify=connectChanged)
+    def connectDevicePlatform(self):
+        remote = self._connect.controlled_device() if getattr(self, "_connect", None) else None
+        return str(remote.get("platform") or connect_controller.PLATFORM_WINDOWS) if remote else connect_controller.PLATFORM_WINDOWS
+
+    @Property(str, notify=connectChanged)
+    def connectDeviceIcon(self):
+        remote = self._connect.controlled_device() if getattr(self, "_connect", None) else None
+        if remote:
+            return connect_controller.platform_icon(remote.get("platform", ""))
+        return "icons/devices.svg"
+
+    @Property(int, notify=connectChanged)
+    def connectOtherCount(self):
+        return self._connect.other_online_count() if getattr(self, "_connect", None) else 0
+
+    @Slot(str)
+    def selectConnectDevice(self, device_id):
+        if getattr(self, "_connect", None):
+            self._connect.select_device(device_id, self.pausePlayer, self._start_transferred_playback)
+
+    def _connect_local_state(self):
+        track_payload = connect_controller.track_to_connect_payload(
+            self._current, fallback_duration_ms=self._player.duration())
+        active_queue = self._online_queue if self._online_queue_active() else self._queue
+        active_idx = self._online_index if self._online_queue_active() else self._queue_index
+        start = max(0, active_idx - 3)
+        portable_queue = []
+        mapped_idx = 0
+        for i, row in enumerate((active_queue or [])[start:start + connect_controller.MAX_SHARED_QUEUE], start=start):
+            item = connect_controller.track_to_connect_payload(row)
+            if item:
+                if i == active_idx:
+                    mapped_idx = len(portable_queue)
+                portable_queue.append(item)
+        origin_playlist, origin_folder = getattr(self, "_playback_origin", ("", ""))
+        if origin_playlist:
+            s_type, s_name = "playlist", origin_playlist
+        elif origin_folder:
+            s_type, s_name = "folder", origin_folder
+        elif self._online_queue_active():
+            s_type, s_name = "search", ""
+        else:
+            s_type, s_name = "songs", ""
+        return {
+            "playing": self._player.playbackState() == QMediaPlayer.PlayingState,
+            "loading": self._stream_resolving or self._player.mediaStatus() == QMediaPlayer.LoadingMedia,
+            "positionMs": max(0, int(self._player.position())),
+            "durationMs": max(0, int(self._player.duration())),
+            "volume": float(self._audio.volume()),
+            "muted": bool(self._audio.isMuted()),
+            "shuffle": bool(self._shuffle),
+            "repeat": int(self._repeat_mode),
+            "sourceType": s_type,
+            "sourceName": s_name,
+            "track": track_payload,
+            "queue": portable_queue,
+            "queueIndex": mapped_idx,
+        }
+
+    def _resolve_local_track_by_video_id(self, video_id):
+        if not video_id:
+            return None
+        for row in (getattr(self, "_all_library", None) or self._library or []):
+            if row.get("path") and connect_controller.extract_video_id(row) == video_id and Path(row["path"]).is_file():
+                return dict(row)
+        return None
+
+    def _start_transferred_playback(self, data):
+        track_data = data.get("track")
+        if not isinstance(track_data, dict):
+            return
+        converted = connect_controller.connect_payload_to_track(track_data)
+        if not converted:
+            return
+        local_match = self._resolve_local_track_by_video_id(converted.get("video_id"))
+        primary = local_match or converted
+        raw_queue = data.get("queue") or [track_data]
+        resolved_queue = []
+        target_index = 0
+        for idx, q_item in enumerate(raw_queue):
+            q_conv = connect_controller.connect_payload_to_track(q_item)
+            if not q_conv:
+                continue
+            q_local = self._resolve_local_track_by_video_id(q_conv.get("video_id"))
+            entry = q_local or q_conv
+            if q_conv.get("video_id") and q_conv.get("video_id") == converted.get("video_id"):
+                target_index = len(resolved_queue)
+            resolved_queue.append(entry)
+        if not resolved_queue:
+            resolved_queue = [primary]
+            target_index = 0
+        pos_ms = max(0, int(data.get("positionMs") or 0))
+        want_playing = bool(data.get("playing", True))
+        self._connect.claim_local_playback()
+        self._playback_failures = set()
+        self._reset_online_queue()
+        if primary.get("path"):
+            self._queue = resolved_queue
+            self._queue_index = target_index
+            self._start_local_track(primary)
+            if pos_ms > 0:
+                self._pending_seek = pos_ms
+                self._player.setPosition(pos_ms)
+            if not want_playing:
+                self._play_when_ready = False
+                self._player.pause()
+        else:
+            self._online_queue = resolved_queue
+            self._online_index = target_index
+            self._play_online(primary)
+            if pos_ms > 0:
+                self._pending_seek = pos_ms
+            if not want_playing:
+                self._play_when_ready = False
+                self._player.pause()
+        self.playerChanged.emit()
+
+    def _execute_connect_command(self, cmd):
+        action = str(cmd.get("action") or "")
+        if action == "play":
+            self._connect.claim_local_playback()
+            if self._current:
+                self._play_when_ready = True
+                if self._player.source().isEmpty():
+                    self._retry_queued_track(dict(self._current))
+                else:
+                    self._player.play()
+        elif action in ("pause", "stop_transfer"):
+            self.pausePlayer()
+        elif action == "toggle":
+            if self._player.playbackState() == QMediaPlayer.PlayingState:
+                self.pausePlayer()
+            elif self._current:
+                self._connect.claim_local_playback()
+                self._play_when_ready = True
+                self._player.play()
+        elif action == "next":
+            if hasattr(self, "_crossfade"): self._crossfade.cancel()
+            if not self._advance_online(1) and self._queue:
+                self._queue_index = (self._queue_index + 1) % len(self._queue)
+                self._start_queue_track(self._queue[self._queue_index])
+        elif action == "prev":
+            if hasattr(self, "_crossfade"): self._crossfade.cancel()
+            if not self._advance_online(-1) and self._queue:
+                self._queue_index = (self._queue_index - 1) % len(self._queue)
+                self._start_queue_track(self._queue[self._queue_index])
+        elif action == "seek":
+            self._player.setPosition(max(0, int(cmd.get("value") or cmd.get("positionMs") or 0)))
+        elif action == "volume":
+            val = max(0.0, min(1.0, float(cmd.get("value", 1.0))))
+            self._audio.setVolume(val)
+            if val > 0 and self._audio.isMuted():
+                self._audio.setMuted(False)
+            self._settings.setValue("volume", self._audio.volume())
+            self._settings.setValue("muted", self._audio.isMuted())
+            self.playerChanged.emit()
+        elif action == "mute":
+            self._audio.setMuted(bool(cmd.get("value")))
+            self._settings.setValue("muted", self._audio.isMuted())
+            self.playerChanged.emit()
+        elif action == "shuffle":
+            self._connect.claim_local_playback()
+            self.toggleShuffle()
+        elif action == "repeat":
+            self._repeat_mode = int(cmd.get("value") if cmd.get("value") is not None else (self._repeat_mode + 1) % 3) % 3
+            self._settings.setValue("repeatMode", self._repeat_mode)
+            self.playerChanged.emit()
+        elif action in ("play_track", "transfer_here"):
+            self._start_transferred_playback(cmd)
 
     # ---- relieve de volumen y límites audibles (barra del crossfade) ----
     FILE_CHECK_SECONDS = 5
@@ -1887,6 +2146,8 @@ class MusicBoxBridge(QObject):
 
     @Property(float, notify=playerChanged)
     def volume(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_volume()
         fade = getattr(self, "_crossfade", None)
         return fade.volume if fade and fade.outgoing is not None else self._audio.volume()
 
@@ -1909,7 +2170,10 @@ class MusicBoxBridge(QObject):
         self.setCrossfadeSeconds(int(self._settings.value("crossfadeLastSeconds", 5)) if enabled else 0)
 
     @Property(bool, notify=playerChanged)
-    def muted(self): return self._audio.isMuted()
+    def muted(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_muted()
+        return self._audio.isMuted()
 
     @Property(bool, notify=playerChanged)
     def currentFavorite(self):
@@ -2857,7 +3121,9 @@ class MusicBoxBridge(QObject):
             self.playerChanged.emit()
             self._sync_base["local"] = self._section_hash(self._cloud_state().get("playlists"))
             self._schedule_cloud_save()
+            if getattr(self, "_connect", None): self._connect.start()
         else:
+            if getattr(self, "_connect", None): self._connect.stop(mark_offline=False)
             self._user = {}
             if not error:
                 self._settings.remove("firebaseRefreshToken")
@@ -2868,6 +3134,7 @@ class MusicBoxBridge(QObject):
         self._sign_out_locally("")
 
     def _sign_out_locally(self, message):
+        if getattr(self, "_connect", None): self._connect.stop(mark_offline=True)
         self._settings.remove("firebaseRefreshToken")
         self._settings.remove("signedInAt")
         self._cloud.refresh_token = ""
@@ -3794,9 +4061,14 @@ class MusicBoxBridge(QObject):
     def _apply_search(self, results, error, generation):
         if generation != self._search_generation:
             return
-        artists = [item for item in results if item.get("kind") == "artist"]
-        results = [item for item in results if item.get("kind") != "artist"]
+        if self.searchFilter == "artists":
+            artists = [item for item in results if item.get("kind") == "artist"]
+            results = [item for item in results if item.get("kind") != "artist"]
+        else:
+            artists = []
         for item in results:
+            if item.get("kind") in ("artist", "album", "playlist"):
+                continue
             vid = item.get("id", "")
             self._mark_local(item, vid, item.get("title", ""))
             item["favorite"] = bool(f"youtube:{vid}" in self._favorites or item.get("url", "") in self._favorites)
@@ -3848,12 +4120,15 @@ class MusicBoxBridge(QObject):
             if not vid or vid in known:
                 continue
             known.add(vid)
-            self._mark_local(item, vid, item.get("title", ""))
-            item["favorite"] = bool(f"youtube:{vid}" in self._favorites or item.get("url", "") in self._favorites)
+            if item.get("kind") not in ("artist", "album", "playlist"):
+                self._mark_local(item, vid, item.get("title", ""))
+                item["favorite"] = bool(f"youtube:{vid}" in self._favorites or item.get("url", "") in self._favorites)
             fresh.append(item)
         self._search_results = self._search_results + fresh
-        self._search_continuation = next_token
+        self._search_continuation = next_token if next_token != self._search_continuation else ""
         self.searchResultsChanged.emit()
+        if not fresh and self._search_continuation:
+            QTimer.singleShot(0, lambda: self.loadMoreSearch() if generation == self._search_generation else None)
 
     @Slot()
     def clearSearch(self):
@@ -4188,6 +4463,15 @@ class MusicBoxBridge(QObject):
         key = item.get("path") or item.get("url")
         index = next((i for i, row in enumerate(self._library)
                       if (row.get("path") or row.get("url")) == key), -1)
+        connect = getattr(self, "_connect", None)
+        if connect and connect.is_controlling_remote():
+            src_type = "playlist" if self._library_playlist else ("folder" if self._library_folder else "songs")
+            src_name = self._library_playlist or self._library_folder or ""
+            q = list(self._library) if index >= 0 else [item]
+            if connect.play_track_on_remote(item, q, max(0, index), src_type, src_name):
+                return
+        if connect:
+            connect.claim_local_playback()
         if index < 0:
             self.playOnline(track) if track.get("web") else self.playTrack(track)
             return
@@ -4236,6 +4520,10 @@ class MusicBoxBridge(QObject):
             return
         if hasattr(self, "_listening_timer"):
             self._sample_listening()
+        if getattr(self, "_connect", None):
+            if state == QMediaPlayer.PlayingState:
+                self._connect.claim_local_playback()
+            self._connect.schedule_publish(120)
         self.playerChanged.emit()
 
     @Slot("QVariantMap")
@@ -4438,37 +4726,56 @@ class MusicBoxBridge(QObject):
 
     @Slot()
     def togglePlayback(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.toggle_remote_playback()
+            return
         self._crossfade.cancel()
         if not self._current: return
         self._play_when_ready = not self.playing
         if self.playing: self._player.pause()
         elif self._player.source().isEmpty(): self._retry_queued_track(dict(self._current))
         else: self._player.play()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(120)
 
     @Slot(int)
     def seek(self, milliseconds):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.seek_remote(milliseconds)
+            return
         if hasattr(self, "_crossfade"): self._crossfade.cancel()
         self._sample_listening()
         self._listening_sample = None
         self._player.setPosition(max(0, milliseconds))
+        if getattr(self, "_connect", None): self._connect.schedule_publish(180)
 
     @Slot(float)
     def setVolume(self, value):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.set_remote_volume(value)
+            return
         self._crossfade.cancel()
         self._audio.setVolume(max(0.0, min(1.0, value)))
         if value > 0 and self._audio.isMuted(): self._audio.setMuted(False)
         self._settings.setValue("volume", self._audio.volume())
         self._settings.setValue("muted", self._audio.isMuted()); self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(250)
 
     @Slot()
     def toggleMute(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.toggle_remote_mute()
+            return
         self._crossfade.cancel()
         self._audio.setMuted(not self._audio.isMuted())
         self._settings.setValue("muted", self._audio.isMuted())
         self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(180)
 
     @Slot(int)
     def skip(self, direction):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.skip_remote(direction)
+            return
         if hasattr(self, "_crossfade"): self._crossfade.cancel()
         if self._advance_online(1 if direction >= 0 else -1): return
         if not self._queue: return
@@ -4506,6 +4813,9 @@ class MusicBoxBridge(QObject):
 
     @Slot()
     def toggleShuffle(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.toggle_remote_shuffle()
+            return
         self._shuffle = not self._shuffle
         self._settings.setValue("shuffleOn", "true" if self._shuffle else "false")
         if self._online_queue_active():
@@ -4525,12 +4835,17 @@ class MusicBoxBridge(QObject):
         elif self._queue:
             self._shuffle_queue() if self._shuffle else self._restore_queue_order()
         self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(180)
 
     @Slot()
     def cycleRepeat(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.cycle_remote_repeat()
+            return
         self._repeat_mode = (self._repeat_mode + 1) % 3
         self._settings.setValue("repeatMode", self._repeat_mode)
         self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(180)
 
     def _queue_current_index(self):
         key = self._current.get("path") or self._current.get("url")

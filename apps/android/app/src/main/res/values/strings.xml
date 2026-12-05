@@ -46,6 +46,7 @@
     <string name="descargando">Downloading...</string>
     <string name="descargar_cancion">Download song</string>
     <string name="descargar_cancion_mp3">Download MP3 Song</string>
+    <string name="dispositivos">Devices</string>
     <string name="dispositivos_conectados">CONNECTED DEVICES</string>
     <string name="escuchadas_recientemente">Recently played</string>
     <string name="filtrar_canciones_artistas_carpetas">Filter songs, artists, folders...</string>
@@ -90,6 +91,7 @@
     <string name="solo_audio">Audio only</string>
     <string name="video">Video</string>
     <string name="videos">Videos</string>
+    <string name="albumes">Albums</string>
     <string name="artistas">Artists</string>
     <string name="calidad_descarga">DOWNLOAD QUALITY</string>
     <string name="calidad_baja">Low</string>

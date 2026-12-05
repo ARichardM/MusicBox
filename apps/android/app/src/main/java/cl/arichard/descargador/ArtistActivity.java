@@ -38,6 +38,9 @@ import cl.arichard.descargador.util.YtMusicApi;
  */
 public class ArtistActivity extends AppearanceActivity {
     public static final String EXTRA_ID = "artist_id", EXTRA_NAME = "artist_name", EXTRA_PHOTO = "artist_photo";
+    public static final String EXTRA_ALBUM_ID = "album_id", EXTRA_PLAYLIST_ID = "playlist_id",
+            EXTRA_COLLECTION_TITLE = "collection_title", EXTRA_COLLECTION_SUBTITLE = "collection_subtitle",
+            EXTRA_COLLECTION_THUMB = "collection_thumb";
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout content;
@@ -70,7 +73,18 @@ public class ArtistActivity extends AppearanceActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { back(); }
         });
-        loadArtist();
+        String albumId = getIntent().getStringExtra(EXTRA_ALBUM_ID);
+        String playlistId = getIntent().getStringExtra(EXTRA_PLAYLIST_ID);
+        String colTitle = getIntent().getStringExtra(EXTRA_COLLECTION_TITLE);
+        String colSub = getIntent().getStringExtra(EXTRA_COLLECTION_SUBTITLE);
+        String colThumb = getIntent().getStringExtra(EXTRA_COLLECTION_THUMB);
+        if (albumId != null && !albumId.isEmpty()) {
+            loadAlbum(new YtMusicApi.Album(colTitle != null ? colTitle : "", albumId, colThumb != null ? colThumb : "", "", "album"));
+        } else if (playlistId != null && !playlistId.isEmpty()) {
+            loadOnlinePlaylist(playlistId, colTitle != null ? colTitle : "", colSub != null ? colSub : "", colThumb != null ? colThumb : "");
+        } else {
+            loadArtist();
+        }
     }
 
     @Override protected void onStart() {
@@ -413,28 +427,62 @@ public class ArtistActivity extends AppearanceActivity {
         });
     }
 
+    private void loadOnlinePlaylist(String playlistId, String fallbackTitle, String fallbackArtist, String fallbackThumb) {
+        skeleton();
+        showingAlbum = true;
+        io.execute(() -> {
+            try {
+                YtMusicApi.AlbumPage loaded = YtMusicApi.playlistPage(playlistId);
+                runOnUiThread(() -> {
+                    if (destroyed || !showingAlbum) return;
+                    if (loaded.tracks.isEmpty()) {
+                        message(Tr.t("No se pudo cargar esta playlist."), () -> loadOnlinePlaylist(playlistId, fallbackTitle, fallbackArtist, fallbackThumb));
+                        showingAlbum = true;
+                        return;
+                    }
+                    if (loaded.title.isEmpty()) loaded.title = fallbackTitle;
+                    if (loaded.artist.isEmpty()) loaded.artist = fallbackArtist;
+                    if (loaded.thumbnail.isEmpty()) loaded.thumbnail = fallbackThumb;
+                    renderCollection(loaded, true);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (!destroyed) {
+                        message(Tr.t("No se pudo cargar esta playlist."), () -> loadOnlinePlaylist(playlistId, fallbackTitle, fallbackArtist, fallbackThumb));
+                        showingAlbum = true;
+                    }
+                });
+            }
+        });
+    }
+
     private void renderAlbum(YtMusicApi.Album album, YtMusicApi.AlbumPage loaded) {
+        if (loaded.title.isEmpty()) loaded.title = album.title;
+        if (loaded.thumbnail.isEmpty()) loaded.thumbnail = album.thumbnail;
+        if (loaded.artist.isEmpty()) loaded.artist = artistName();
+        renderCollection(loaded, false);
+    }
+
+    private void renderCollection(YtMusicApi.AlbumPage loaded, boolean isPlaylist) {
         begin();
         showingAlbum = true;
-        String title = loaded.title.isEmpty() ? album.title : loaded.title;
-        String cover = loaded.thumbnail.isEmpty() ? album.thumbnail : loaded.thumbnail;
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(0, dp(14), 0, dp(8));
-        header.addView(cover(cover, 132, 18));
+        header.addView(cover(loaded.thumbnail, 132, 18));
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(dp(16), 0, 0, 0);
-        TextView name = label(title, 22, true, R.color.text_primary);
+        TextView name = label(loaded.title, 22, true, R.color.text_primary);
         name.setMaxLines(3);
         name.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(name);
-        String artist = loaded.artist.isEmpty() ? artistName() : loaded.artist;
-        words.addView(label(artist + (loaded.year.isEmpty() ? "" : " · " + loaded.year), 13, false, R.color.text_secondary));
+        String meta = loaded.artist + (loaded.year.isEmpty() ? "" : (loaded.artist.isEmpty() ? "" : " · ") + loaded.year);
+        if (!meta.isEmpty()) words.addView(label(meta, 13, false, R.color.text_secondary));
         header.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
         content.addView(header);
         animateIn(header, 0);
-        TextView play = pill(Tr.t("Reproducir álbum"), true);
+        TextView play = pill(Tr.t(isPlaylist ? "Reproducir playlist" : "Reproducir álbum"), true);
         play.setOnClickListener(v -> play(loaded.tracks, 0));
         content.addView(play);
         addSongs(loaded.tracks);

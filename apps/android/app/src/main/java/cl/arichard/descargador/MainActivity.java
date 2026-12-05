@@ -106,7 +106,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private ImageView btnAccount, btnPaste, btnClearSearch;
     private androidx.appcompat.widget.AppCompatAutoCompleteTextView inputSearch;
     private TextView txtSearchStatus, txtSearchHint;
-    private View chipSearchAll, chipSearchSongs, chipSearchVideos, chipSearchArtists;
+    private View chipSearchAll, chipSearchSongs, chipSearchVideos, chipSearchAlbums, chipSearchArtists, chipSearchPlaylists;
     private LinearLayout layoutSearchArtists;
     private final List<cl.arichard.descargador.util.YtMusicApi.Artist> searchArtists = new ArrayList<>();
     private boolean loadingSearchPage;
@@ -271,11 +271,26 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private int miniMotionGeneration;
     private boolean miniMotionRunning;
     private TextView txtMiniTitle, txtMiniArtist;
-    private ImageView btnMiniPlayPause, btnMiniNext;
+    private ImageView btnMiniPlayPause, btnMiniNext, btnMiniConnect, imgMiniDeviceIcon;
     private cl.arichard.descargador.util.LoadingRingView miniLoadingRing;
     private ProgressBar miniProgress;
     private cl.arichard.descargador.util.WaveBinder miniBinder;
     private Song miniBoundSong;
+    private String miniRemoteTrackKey = "";
+    private final cl.arichard.descargador.data.DeviceConnectManager.Listener connectListener =
+            new cl.arichard.descargador.data.DeviceConnectManager.Listener() {
+                @Override public void onConnectStateChanged() { updateMiniPlayer(); }
+                @Override public void onRemoteProgressTick(int positionMs, int durationMs) {
+                    if (miniProgress == null || !cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this).isControllingRemote()) return;
+                    miniProgress.setMax(durationMs > 0 ? durationMs : 100);
+                    miniProgress.setProgress(positionMs);
+                    ((cl.arichard.descargador.util.WaveSeekBar) miniProgress).setPlaying(
+                            cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this).isDisplayPlaying());
+                }
+                @Override public void onConnectMessage(String message) {
+                    if (message != null && !message.isEmpty()) Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+                }
+            };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -324,6 +339,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         if (!testRuntime && requiresSignIn()) {
             cloudSync = new CloudSyncManager(this, () -> runOnUiThread(this::refreshCloudLibraryState));
             cloudSync.start();
+            cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).start();
         }
         cl.arichard.descargador.util.SafeTap.installButtons(findViewById(R.id.mainGestureRoot));
         if (uiState.libraryLoaded) { restoreLibraryNavigation(); libraryReady = true; }
@@ -506,6 +522,8 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         miniTrackContent = findViewById(R.id.miniTrackContent);
         txtMiniTitle = findViewById(R.id.txtMiniTitle);
         txtMiniArtist = findViewById(R.id.txtMiniArtist);
+        imgMiniDeviceIcon = findViewById(R.id.imgMiniDeviceIcon);
+        btnMiniConnect = findViewById(R.id.btnMiniConnect);
         btnMiniPlayPause = findViewById(R.id.btnMiniPlayPause);
         miniLoadingRing = findViewById(R.id.miniLoadingRing);
         btnMiniNext = findViewById(R.id.btnMiniNext);
@@ -677,6 +695,10 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
             @Override
             public void onItemClick(SearchResult result) {
+                if (result != null && result.isNavigable()) {
+                    openNavigableSearchResult(result);
+                    return;
+                }
                 playOnlineResult(result, true);
             }
         });
@@ -690,12 +712,16 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         chipSearchAll = findViewById(R.id.chipSearchAll);
         chipSearchSongs = findViewById(R.id.chipSearchSongs);
         chipSearchVideos = findViewById(R.id.chipSearchVideos);
+        chipSearchAlbums = findViewById(R.id.chipSearchAlbums);
         chipSearchArtists = findViewById(R.id.chipSearchArtists);
+        chipSearchPlaylists = findViewById(R.id.chipSearchPlaylists);
         layoutSearchArtists = findViewById(R.id.layoutSearchArtists);
         chipSearchAll.setOnClickListener(v -> setSearchFilter("all"));
         chipSearchSongs.setOnClickListener(v -> setSearchFilter("songs"));
         chipSearchVideos.setOnClickListener(v -> setSearchFilter("videos"));
+        if (chipSearchAlbums != null) chipSearchAlbums.setOnClickListener(v -> setSearchFilter("albums"));
         chipSearchArtists.setOnClickListener(v -> setSearchFilter("artists"));
+        if (chipSearchPlaylists != null) chipSearchPlaylists.setOnClickListener(v -> setSearchFilter("playlists"));
         recyclerSearchResults.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override public void onScrolled(@NonNull RecyclerView view, int dx, int dy) {
                 if (dy <= 0 || loadingSearchPage || !uiState.hasMoreResults || uiState.searchLoading) return;
@@ -742,10 +768,41 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         }
     }
 
+    private void openNavigableSearchResult(SearchResult result) {
+        if (result == null || result.getBrowseId().isEmpty()) return;
+        Intent intent = new Intent(this, ArtistActivity.class);
+        if ("artist".equals(result.getKind())) {
+            intent.putExtra(ArtistActivity.EXTRA_ID, result.getBrowseId());
+            intent.putExtra(ArtistActivity.EXTRA_NAME, result.getTitle());
+            intent.putExtra(ArtistActivity.EXTRA_PHOTO, result.getThumbnailUrl());
+        } else if ("album".equals(result.getKind())) {
+            intent.putExtra(ArtistActivity.EXTRA_ALBUM_ID, result.getBrowseId());
+            intent.putExtra(ArtistActivity.EXTRA_COLLECTION_TITLE, result.getTitle());
+            intent.putExtra(ArtistActivity.EXTRA_COLLECTION_SUBTITLE, result.getChannel());
+            intent.putExtra(ArtistActivity.EXTRA_COLLECTION_THUMB, result.getThumbnailUrl());
+        } else if ("playlist".equals(result.getKind())) {
+            intent.putExtra(ArtistActivity.EXTRA_PLAYLIST_ID, result.getBrowseId());
+            intent.putExtra(ArtistActivity.EXTRA_COLLECTION_TITLE, result.getTitle());
+            intent.putExtra(ArtistActivity.EXTRA_COLLECTION_SUBTITLE, result.getChannel());
+            intent.putExtra(ArtistActivity.EXTRA_COLLECTION_THUMB, result.getThumbnailUrl());
+        } else {
+            return;
+        }
+        startActivity(intent);
+    }
+
     private void renderSearchFilter() {
         if (chipSearchSongs == null) return;
-        for (Object[] item : new Object[][]{{chipSearchAll,"all"},{chipSearchSongs,"songs"},{chipSearchVideos,"videos"},{chipSearchArtists,"artists"}}) {
+        for (Object[] item : new Object[][]{
+                {chipSearchAll, "all"},
+                {chipSearchSongs, "songs"},
+                {chipSearchVideos, "videos"},
+                {chipSearchAlbums, "albums"},
+                {chipSearchArtists, "artists"},
+                {chipSearchPlaylists, "playlists"}
+        }) {
             View chip = (View) item[0];
+            if (chip == null) continue;
             boolean selected = item[1].equals(uiState.searchFilter);
             chip.setBackgroundResource(selected ? R.drawable.bg_chip_active : R.drawable.bg_chip_inactive);
             ((TextView) chip).setTextColor(AccentColors.getColor(this, selected ? R.color.chip_active_text : R.color.text_primary));
@@ -781,7 +838,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         DescargadorApp.IO.execute(() -> {
             try {
                 cl.arichard.descargador.util.YtMusicApi.SearchPage page =
-                        cl.arichard.descargador.util.YtMusicApi.searchPage(query, filter, requestedContinuation, 20);
+                        cl.arichard.descargador.util.YtMusicApi.searchPage(query, filter, requestedContinuation, 0);
                 runOnUiThread(() -> {
                     if (uiState.searchGeneration != generation) return;
                     if ("artists".equals(filter)) {
@@ -793,10 +850,18 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                         for (SearchResult result : merged) ids.add(result.getId());
                         for (SearchResult result : page.songs) if (ids.add(result.getId())) merged.add(result);
                         uiState.results = merged;
-                        // Los primeros resultados se resuelven mientras el usuario mira la lista: al tocarlos ya están listos.
-                        if (requestedContinuation.isEmpty() && !"videos".equals(filter))
-                            for (int i = 0; i < Math.min(2, uiState.results.size()); i++)
-                                PlayerManager.getInstance().prefetchVideo(uiState.results.get(i).getId());
+                        // Los primeros resultados reproducibles se resuelven mientras el usuario mira la lista.
+                        if (requestedContinuation.isEmpty() && !"videos".equals(filter)
+                                && !"albums".equals(filter) && !"playlists".equals(filter)) {
+                            int prefetched = 0;
+                            for (int i = 0; i < uiState.results.size() && prefetched < 2; i++) {
+                                SearchResult candidate = uiState.results.get(i);
+                                if (!candidate.isNavigable()) {
+                                    PlayerManager.getInstance().prefetchVideo(candidate.getId());
+                                    prefetched++;
+                                }
+                            }
+                        }
                     }
                     if (uiState.hasMoreResults && page.songs.isEmpty() && page.artists.isEmpty()
                             && !page.continuation.isEmpty() && !page.continuation.equals(requestedContinuation)) {
@@ -818,11 +883,14 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                     if ("artists".equals(filter) && uiState.hasMoreResults
                             && !findViewById(R.id.scrollSearchArtists).canScrollVertically(1))
                         postSearchPagination(findViewById(R.id.scrollSearchArtists));
+                    else if (!"artists".equals(filter) && uiState.hasMoreResults
+                            && !recyclerSearchResults.canScrollVertically(1))
+                        postSearchPagination(recyclerSearchResults);
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (uiState.searchGeneration != generation) return;
-                    if (fresh && !"artists".equals(filter)) {
+                    if (fresh && !"artists".equals(filter) && !"albums".equals(filter) && !"playlists".equals(filter)) {
                         android.util.Log.w("MusicBoxSearch", "YouTube Music no respondió; usando YouTube", error);
                         performPlainYoutubeSearch(query);
                         return;
@@ -879,6 +947,20 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     }
 
     private void playOnlineResult(SearchResult result, boolean openPlayer) {
+        cl.arichard.descargador.data.DeviceConnectManager connect =
+                cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+        if (connect.isControllingRemote()) {
+            Song song = new Song(0, result.getTitle(), result.getChannel(), "YouTube", 0,
+                    "youtube:" + result.getId(), "YouTube", 0);
+            if (result.getThumbnailUrl() != null) Song.rememberArt(result.getId(), result.getThumbnailUrl());
+            connect.playSong(song, Collections.singletonList(song), "search", "");
+            if (openPlayer) {
+                Intent intent = new Intent(MainActivity.this, NowPlayingActivity.class);
+                startActivity(intent);
+                overridePendingTransition(R.anim.slide_up, R.anim.fade_out);
+            }
+            return;
+        }
         PlayerManager.getInstance().setPlaybackSource("search", "");
                 PlayerManager.getInstance().playOnline(
                     result.getId(),
@@ -1560,8 +1642,14 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
             card.addView(txtA);
 
             card.setOnClickListener(v -> {
-                PlayerManager.getInstance().setPlaybackSource("songs", "");
-                PlayerManager.getInstance().playSong(s, Collections.singletonList(s));
+                cl.arichard.descargador.data.DeviceConnectManager connect =
+                        cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this);
+                if (connect.isControllingRemote()) {
+                    connect.playSong(s, Collections.singletonList(s), "songs", "");
+                } else {
+                    PlayerManager.getInstance().setPlaybackSource("songs", "");
+                    PlayerManager.getInstance().playSong(s, Collections.singletonList(s));
+                }
                 startActivity(new Intent(MainActivity.this, NowPlayingActivity.class));
             });
 
@@ -1954,7 +2042,15 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                 rememberPlaybackSource();
                 List<Song> local = PlaylistManager.getInstance(MainActivity.this).preferLocalCopies(queue, allSongs);
                 int index = queue.indexOf(song);
-                PlayerManager.getInstance().playSong(index >= 0 ? local.get(index) : song, local, false);
+                Song target = index >= 0 ? local.get(index) : song;
+                cl.arichard.descargador.data.DeviceConnectManager connect =
+                        cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this);
+                if (connect.isControllingRemote()) {
+                    PlayerManager pm = PlayerManager.getInstance();
+                    connect.playSong(target, local, pm.getSourceType(), pm.getSourceName());
+                } else {
+                    PlayerManager.getInstance().playSong(target, local, false);
+                }
                 Intent intent = new Intent(MainActivity.this, NowPlayingActivity.class);
                 startActivity(intent);
             }
@@ -2842,8 +2938,13 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
     private void setupMiniPlayer() {
         findViewById(R.id.btnMiniQueue).setOnClickListener(v -> cl.arichard.descargador.player.QueueSheet.show(this));
+        if (btnMiniConnect != null) {
+            btnMiniConnect.setOnClickListener(v -> cl.arichard.descargador.player.DeviceConnectSheet.show(this));
+        }
         miniPlayerLayout.setOnClickListener(v -> {
-            if (PlayerManager.getInstance().getCurrentSong() != null) {
+            cl.arichard.descargador.data.DeviceConnectManager connect =
+                    cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+            if (PlayerManager.getInstance().getCurrentSong() != null || connect.isControllingRemote()) {
                 Intent intent = new Intent(MainActivity.this, NowPlayingActivity.class);
                 startActivity(intent);
                 overridePendingTransition(R.anim.slide_up, R.anim.fade_out);
@@ -2851,11 +2952,15 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         });
 
         ((cl.arichard.descargador.util.SwipeActionsLayout) miniPlayerLayout).setSwipeActions(
-                () -> animateMiniTrackChange(-1, () -> PlayerManager.getInstance().playNext()),
-                () -> animateMiniTrackChange(1, () -> PlayerManager.getInstance().skipPrevious()),
+                () -> animateMiniTrackChange(-1, () -> cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).playNext()),
+                () -> animateMiniTrackChange(1, () -> {
+                    cl.arichard.descargador.data.DeviceConnectManager c = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+                    if (c.isControllingRemote()) c.playPrevious();
+                    else PlayerManager.getInstance().skipPrevious();
+                }),
                 () -> miniPlayerLayout.performClick());
 
-        btnMiniPlayPause.setOnClickListener(v -> PlayerManager.getInstance().togglePlayPause());
+        btnMiniPlayPause.setOnClickListener(v -> cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).togglePlayPause());
         ((cl.arichard.descargador.util.SwipeActionsLayout) miniPlayerLayout).setHorizontalDragListener(
                 new cl.arichard.descargador.util.SwipeActionsLayout.HorizontalDragListener() {
                     @Override public void onDrag(float distance) {
@@ -2868,7 +2973,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                         if (!committed && !miniMotionRunning) miniTrackContent.animate().translationX(0).alpha(1).setDuration(200).start();
                     }
                 });
-        btnMiniNext.setOnClickListener(v -> animateMiniTrackChange(-1, () -> PlayerManager.getInstance().playNext()));
+        btnMiniNext.setOnClickListener(v -> animateMiniTrackChange(-1, () -> cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).playNext()));
     }
 
     private void animateMiniTrackChange(int direction, Runnable change) {
@@ -3150,6 +3255,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         // Solo al abrir la app: volver de otra pantalla no cambia las recomendaciones que ya estás viendo.
         if (!uiState.forYouStarted && loadsRecommendationsOnStart()) { uiState.forYouStarted = true; refreshForYou(true); }
         PlayerManager.getInstance().addListener(this);
+        cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).addListener(connectListener);
         updateMiniPlayer();
         if (songAdapter != null) songAdapter.notifyDataSetChanged();
         // Una importación hecha desde otra pantalla (Importar, Descargas): la playlist nueva aparece al volver.
@@ -3159,6 +3265,53 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
     private void updateMiniPlayer() {
         if (miniPlayerLayout == null) return;
+        cl.arichard.descargador.data.DeviceConnectManager connect =
+                cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+        cl.arichard.descargador.data.DeviceConnectManager.DeviceState remote = connect.getControlledDevice();
+        int accent = AccentColors.getColor(this, R.color.accent);
+        int secondary = AccentColors.getColor(this, R.color.text_secondary);
+        if (btnMiniConnect != null) {
+            boolean highlight = remote != null || connect.getOtherOnlineCount() > 0;
+            btnMiniConnect.setImageResource(remote != null
+                    ? cl.arichard.descargador.data.DeviceConnectManager.platformIconRes(remote.platform)
+                    : R.drawable.ic_devices);
+            btnMiniConnect.setColorFilter(remote != null ? accent : (highlight ? AccentColors.getColor(this, R.color.text_primary) : secondary));
+        }
+        if (remote != null && remote.track != null) {
+            setMiniPlayerVisible(true);
+            if (txtMiniTitle != null) txtMiniTitle.setText(remote.track.title);
+            if (imgMiniDeviceIcon != null) {
+                imgMiniDeviceIcon.setVisibility(View.VISIBLE);
+                imgMiniDeviceIcon.setImageResource(cl.arichard.descargador.data.DeviceConnectManager.platformIconRes(remote.platform));
+                imgMiniDeviceIcon.setColorFilter(accent);
+            }
+            if (txtMiniArtist != null) {
+                String artistPart = remote.track.artist.isEmpty() ? "" : (" · " + remote.track.artist);
+                txtMiniArtist.setText(remote.name + artistPart);
+                txtMiniArtist.setTextColor(accent);
+            }
+            String cover = remote.track.coverUrl();
+            String key = remote.id + "|" + remote.track.videoId + "|" + remote.track.title;
+            if (imgMiniCover != null && !key.equals(miniRemoteTrackKey)) {
+                miniRemoteTrackKey = key;
+                CoverArtLoader.getInstance().loadSongCover(cover, imgMiniCover);
+            }
+            if (btnMiniPlayPause != null) {
+                btnMiniPlayPause.setImageResource(connect.isDisplayPlaying() ? R.drawable.ic_pause : R.drawable.ic_play_arrow);
+            }
+            showMiniLoading(connect.isDisplayLoading());
+            int pos = connect.getDisplayPositionMs();
+            int dur = connect.getDisplayDurationMs();
+            if (miniProgress != null) {
+                miniProgress.setMax(dur > 0 ? dur : 100);
+                miniProgress.setProgress(pos);
+                ((cl.arichard.descargador.util.WaveSeekBar) miniProgress).setPlaying(connect.isDisplayPlaying());
+            }
+            return;
+        }
+        miniRemoteTrackKey = "";
+        if (imgMiniDeviceIcon != null) imgMiniDeviceIcon.setVisibility(View.GONE);
+        if (txtMiniArtist != null) txtMiniArtist.setTextColor(secondary);
         Song current = PlayerManager.getInstance().getCurrentSong();
         if (current != null) {
             setMiniPlayerVisible(true);
@@ -3194,6 +3347,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         }
         super.onPause();
         PlayerManager.getInstance().removeListener(this);
+        cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).removeListener(connectListener);
     }
 
     /** Aplica el relieve de la canción actual, salvo en plena mezcla: ahí la barra sigue a la que sale. */

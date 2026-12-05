@@ -123,6 +123,7 @@ public final class SettingsActivity extends AppearanceActivity {
                 .setMessage(Tr.t("Tus descargas permanecerán en este dispositivo."))
                 .setNegativeButton(Tr.t("Cancelar"), null)
                 .setPositiveButton(Tr.t("Cerrar sesión"), (dialog, which) -> {
+                    cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).stop(true);
                     DeviceSessions.markSignedOut(this);
                     FirebaseAuth.getInstance().signOut();
                     startActivity(new Intent(this, LoginActivity.class)

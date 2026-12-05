@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("musicbox.web")
 
-app = FastAPI(title="MusicBox Web API", version="2.4.5")
+app = FastAPI(title="MusicBox Web API", version="2.4.12")
 
 app.add_middleware(
     CORSMiddleware,
@@ -155,8 +155,8 @@ async def health():
     return {
         "status": "ok",
         "app": "MusicBox Web",
-        "version": "2.4.11",
-        "build": "release-v2411",
+        "version": "2.4.12",
+        "build": "release-v2412",
         "has_cookies": COOKIE_PATH.is_file() and COOKIE_PATH.stat().st_size > 0,
         "stream_blocked": provider_blocked(),
         "downloads_enabled": web_downloads_enabled(),
@@ -191,7 +191,7 @@ async def upload_cookies(request: Request, file: UploadFile = File(...)):
 
 
 @app.get("/api/search")
-async def search(q: Annotated[str, Query(max_length=500)], type: Literal['songs', 'artists', 'videos', 'all'] = "songs"):
+async def search(q: Annotated[str, Query(max_length=500)], type: Literal['songs', 'artists', 'videos', 'albums', 'playlists', 'all'] = "songs"):
     if not q or not q.strip():
         return []
     query = q.strip()
@@ -232,6 +232,10 @@ async def search(q: Annotated[str, Query(max_length=500)], type: Literal['songs'
             results = await loop.run_in_executor(None, ytmusic.search_artists, query)
         elif type == "videos":
             results = await loop.run_in_executor(None, ytmusic.search_videos, query)
+        elif type == "albums":
+            results = await loop.run_in_executor(None, ytmusic.search_albums, query)
+        elif type == "playlists":
+            results = await loop.run_in_executor(None, ytmusic.search_playlists, query)
         elif type == "all":
             results = await loop.run_in_executor(None, ytmusic.search_all, query)
         else:
@@ -248,7 +252,7 @@ async def search(q: Annotated[str, Query(max_length=500)], type: Literal['songs'
 
 @app.get("/api/search/page")
 async def search_page(q: Annotated[str, Query(max_length=500)],
-                      type: Literal['songs', 'artists', 'videos', 'all'] = "songs",
+                      type: Literal['songs', 'artists', 'videos', 'albums', 'playlists', 'all'] = "songs",
                       continuation: Annotated[str, Query(max_length=4000)] = ""):
     """Una página de resultados y el token de la siguiente (scroll infinito). Sin token es la primera página."""
     query = q.strip()
@@ -341,6 +345,15 @@ async def album_page(browse_id: str):
 @app.get('/api/playlist/{browse_id}')
 async def playlist_tracks(browse_id: Annotated[str, ApiPath(pattern=r'^[A-Za-z0-9_-]{8,100}$')]):
     return await asyncio.to_thread(ytmusic.playlist_tracks, browse_id)
+
+
+@app.get('/api/playlist-page/{browse_id}')
+async def playlist_page(browse_id: Annotated[str, ApiPath(pattern=r'^[A-Za-z0-9_-]{8,100}$')]):
+    try:
+        return await asyncio.to_thread(ytmusic.playlist_page, browse_id)
+    except Exception as exc:
+        logger.error("Error en playlist_page '%s': %s", browse_id, exc)
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get('/api/video-source/{video_id}')

@@ -363,6 +363,18 @@ public class PlaylistManager {
         return null;
     }
 
+    public synchronized String localFileFor(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return null;
+        String fallback = null;
+        for (Map.Entry<String, String> entry : pathToId.entrySet()) {
+            String path = entry.getKey();
+            if (!videoId.equals(entry.getValue()) || !new java.io.File(path).isFile()) continue;
+            if (!path.toLowerCase(java.util.Locale.ROOT).endsWith(".mp4")) return path;
+            if (fallback == null) fallback = path;
+        }
+        return fallback;
+    }
+
     public synchronized boolean hasLocalCopy(String videoId) { return pathToId.containsValue(videoId); }
 
     /** ¿La canción ya está en alguna playlist (en línea o como archivo local vinculado)? Las recomendaciones no la repiten. */

@@ -10,6 +10,24 @@ public final class Tr {
     static {
         Map<String, String> m = EN;
         m.put("REPRODUCCIÓN", "PLAYBACK");
+        m.put("Dispositivos", "Devices");
+        m.put("Computador", "Computer");
+        m.put("Este dispositivo", "This device");
+        m.put("Escuchando en ", "Listening on ");
+        m.put("Escuchando en este dispositivo", "Listening on this device");
+        m.put("Volumen remoto", "Remote volume");
+        m.put("Reproduciendo", "Playing");
+        m.put("En pausa", "Paused");
+        m.put("Disponible", "Available");
+        m.put("Activo", "Active");
+        m.put("Escuchar aquí", "Listen here");
+        m.put("Cambiar", "Switch");
+        m.put("Controlando ", "Controlling ");
+        m.put("Esta pista solo está en este dispositivo; se reproduce aquí.", "This track only exists on this device; playing here.");
+        m.put("Esa pista solo existe localmente en ", "That track only exists locally on ");
+        m.put("Esta canción es solo local y no se puede transferir a otro dispositivo.", "This local-only song cannot be transferred to another device.");
+        m.put("Abre MusicBox en tu computador o en la Web con tu cuenta para controlar o pasar la música al instante.", "Open MusicBox on your computer or on the Web with your account to control or switch playback instantly.");
+        m.put("Inicia sesión para conectar y controlar MusicBox entre tus dispositivos.", "Sign in to connect and control MusicBox across your devices.");
         m.put("Transiciones suaves", "Smooth transitions");
         m.put("Abrir cola", "Open queue");
         m.put("Mostrar el crossfade en la barra de progreso", "Show crossfade on the progress bar");
@@ -251,6 +269,10 @@ public final class Tr {
         m.put("Sin actividad reciente", "No recent activity");
         m.put(" \u00b7 Canci\u00f3n actual", " \u00b7 Current song");
         m.put("Artista desconocido", "Unknown artist");
+        m.put("Artista", "Artist");
+        m.put("\u00c1lbum", "Album");
+        m.put("Reproducir playlist", "Play playlist");
+        m.put("No se pudo cargar esta playlist.", "Could not load this playlist.");
         m.put("Canci\u00f3n sin t\u00edtulo", "Untitled song");
         m.put("\u00c1lbum desconocido", "Unknown album");
         m.put("El reproductor todav\u00eda se est\u00e1 preparando", "The player is still getting ready");

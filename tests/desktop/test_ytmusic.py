@@ -128,8 +128,7 @@ class SearchTest(unittest.TestCase):
         self.assertTrue(more["items"])
         self.assertEqual(more["continuation"], "", "Sin token no hay más páginas")
 
-    def test_unfiltered_search_continues_with_the_songs_pages(self):
-        """«Todos» no trae token en YouTube Music: al acabarse sus resultados continúa con la lista de canciones."""
+    def test_unfiltered_search_alternates_categories_before_resuming_songs(self):
         def without_tokens(node):
             if isinstance(node, dict):
                 return {k: without_tokens(v) for k, v in node.items() if k not in ("nextContinuationData", "continuations", "continuationCommand")}
@@ -144,18 +143,23 @@ class SearchTest(unittest.TestCase):
             calls.append((endpoint, body))
             if body.get("continuation") == token:
                 return without_tokens(songs_page)
-            return songs_page if body.get("params") == ytmusic.FILTER_SONGS else everything
+            return {
+                ytmusic.FILTER_SONGS: songs_page,
+                ytmusic.FILTER_ARTISTS: load("search_artists"),
+                None: everything,
+            }.get(body.get("params"), {})
 
         first = ytmusic.search_page("queen", "all", api=api)
         self.assertTrue(first["items"])
         self.assertNotIn("params", calls[0][1], "La primera página es la búsqueda sin filtro")
-        self.assertEqual(first["continuation"], ytmusic.ALL_THEN_SONGS, "Aunque YouTube no dé token, hay más: la lista de canciones")
+        self.assertTrue(first["continuation"])
         second = ytmusic.search_page("queen", "all", first["continuation"], api=api)
         self.assertEqual(calls[1][1]["params"], ytmusic.FILTER_SONGS, "Después se pide la primera página de canciones")
-        self.assertEqual(second["continuation"], token)
         third = ytmusic.search_page("queen", "all", second["continuation"], api=api)
-        self.assertEqual(calls[2], ("search", {"continuation": token}))
-        self.assertEqual(third["continuation"], "", "Al acabarse las canciones no hay más páginas")
+        self.assertEqual({item["kind"] for item in third["items"]}, {"artist"})
+        fourth = ytmusic.search_page("queen", "all", third["continuation"], api=api)
+        self.assertEqual(calls[-1], ("search", {"continuation": token}))
+        self.assertEqual(fourth["continuation"], "")
 
     def test_search_page_filters_songs_from_videos_and_reads_the_command_token(self):
         def row(video_id, video_type):
@@ -349,6 +353,42 @@ class LyricsTest(unittest.TestCase):
         result = ytmusic.lyrics("clip", api=api)
         self.assertEqual(result["text"], "Siete y media en la mañana")
         self.assertEqual(result["source"], "LyricFind")
+
+
+class MixedSearchAndFiltersTest(unittest.TestCase):
+    def test_search_all_includes_top_artist_albums_playlists_songs_and_videos(self):
+        mixed = {
+            "contents": [
+                {"musicCardShelfRenderer": {
+                    "title": {"runs": [{"text": "Bad Bunny"}]},
+                    "subtitle": {"runs": [{"text": "Artista • 142 M usuarios mensuales"}]},
+                    "onTap": {"browseEndpoint": {"browseId": "UCiY3z8HAGD6BlSNKVn2kSvQ",
+                                                 "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}}},
+                {"musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_NMmY1n1NJFS",
+                                                              "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}},
+                    "flexColumns": [
+                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Un Verano Sin Ti"}]}}},
+                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Álbum"}, {"text": " • "}, {"text": "Bad Bunny"}, {"text": " • "}, {"text": "2022"}]}}}]}},
+                {"musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL1234567890",
+                                                              "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"}}}},
+                    "flexColumns": [
+                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Bad bunny exitos"}]}}},
+                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Lista de reproducción"}, {"text": " • "}, {"text": "CubaMex"}]}}}]}},
+            ]
+        }
+        page = ytmusic.search_page("Bad Bunny", "all", api=lambda ep, body: mixed)
+        self.assertEqual([it["kind"] for it in page["items"]], ["artist", "album", "playlist"])
+        self.assertEqual(page["items"][0]["browse_id"], "UCiY3z8HAGD6BlSNKVn2kSvQ")
+        self.assertEqual(page["items"][1]["browse_id"], "MPREb_NMmY1n1NJFS")
+        self.assertEqual(page["items"][2]["browse_id"], "VLPL1234567890")
+        self.assertTrue(page["continuation"])
+
+        albums = ytmusic.search_page("Bad Bunny", "albums", api=lambda ep, body: mixed)
+        self.assertEqual([it["browse_id"] for it in albums["items"]], ["MPREb_NMmY1n1NJFS"])
+        playlists = ytmusic.search_page("Bad Bunny", "playlists", api=lambda ep, body: mixed)
+        self.assertEqual([it["browse_id"] for it in playlists["items"]], ["VLPL1234567890"])
 
 
 if __name__ == "__main__":
