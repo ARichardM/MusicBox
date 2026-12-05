@@ -307,8 +307,11 @@ class QmlUiTests(unittest.TestCase):
             info = root.findChild(QObject, "trackInfoDialog")
             info.setProperty("rows", bridge.trackInfo(bridge._search_results[0]))
             QMetaObject.invokeMethod(info, "open", Qt.DirectConnection)
-            QTest.qWait(50)
-            self.assertTrue(info.property("visible"))
+            for _ in range(100):
+                if info.property("opened"):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(info.property("opened"), "Capturar el diálogo después de su transición de entrada")
             dialog_image = root.grabWindow()
             dialog_x, dialog_y = int(info.property("x")), int(info.property("y"))
             center_x = dialog_x + int(info.property("width")) // 2
