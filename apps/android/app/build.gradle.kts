@@ -15,8 +15,8 @@ android {
         applicationId = "cl.arichard.descargador"
         minSdk = 24
         targetSdk = 36
-        versionCode = 31
-        versionName = "2.4.13"
+        versionCode = 32
+        versionName = "2.4.14"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -99,6 +99,7 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }
 
 tasks.withType<JavaCompile>().configureEach {

@@ -206,7 +206,12 @@
                 app:cornerRadius="26dp"/>
         </LinearLayout>
 
-        <com.google.android.material.button.MaterialButton android:id="@+id/btnSettingsLogout"
+        <com.google.android.material.button.MaterialButton android:id="@+id/btnLinkDevice"
+        style="?attr/materialButtonOutlinedStyle" android:layout_width="match_parent" android:layout_height="56dp"
+        android:layout_marginTop="28dp" android:text="@string/autorizar_otro_dispositivo" android:textAllCaps="false"
+        android:textSize="15sp" app:cornerRadius="28dp" />
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/btnSettingsLogout"
             android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="28dp"
             android:text="@string/cerrar_sesion" android:textAllCaps="false" android:textSize="15sp"
             app:cornerRadius="28dp"/>

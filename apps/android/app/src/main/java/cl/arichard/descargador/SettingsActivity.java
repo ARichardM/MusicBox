@@ -117,6 +117,10 @@ public final class SettingsActivity extends AppearanceActivity {
         cloudPrefs.registerOnSharedPreferenceChangeListener(devicesListener);
         renderDevices();
 
+        findViewById(R.id.btnLinkDevice).setVisibility(user == null ? View.GONE : View.VISIBLE);
+        findViewById(R.id.btnLinkDevice).setOnClickListener(v ->
+                startActivity(new Intent(this, LinkScanActivity.class)));
+
         findViewById(R.id.btnSettingsLogout).setVisibility(user == null ? View.GONE : View.VISIBLE);
         findViewById(R.id.btnSettingsLogout).setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
                 .setTitle(Tr.t("Cerrar sesión"))

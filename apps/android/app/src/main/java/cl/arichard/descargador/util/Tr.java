@@ -9,6 +9,18 @@ public final class Tr {
     private static final Map<String, String> EN = new HashMap<>();
     static {
         Map<String, String> m = EN;
+        m.put("Inicia sesión para autorizar otro equipo.", "Sign in to authorize another device.");
+        m.put("Escanea el código que muestra el otro equipo", "Scan the code shown on the other device");
+        m.put("Ese código no es de MusicBox.", "That code is not from MusicBox.");
+        m.put("¿Autorizar el inicio de sesión?", "Authorize the sign-in?");
+        m.put("El otro equipo entrará con tu cuenta. Si no fuiste tú, cancela.", "The other device will sign in with your account. If it was not you, cancel.");
+        m.put("Código", "Code");
+        m.put("Autorizar", "Authorize");
+        m.put("No se pudo validar la cuenta de Google.", "Could not validate the Google account.");
+        m.put("Autorizando el otro equipo…", "Authorizing the other device…");
+        m.put("Listo, ese equipo ya puede entrar.", "Done, that device can sign in now.");
+        m.put("El código caducó o ya se usó. Genera uno nuevo en ese equipo.", "The code expired or was already used. Generate a new one on that device.");
+        m.put("No se pudo autorizar. Revisa tu conexión.", "Could not authorize. Check your connection.");
         m.put("REPRODUCCIÓN", "PLAYBACK");
         m.put("Dispositivos", "Devices");
         m.put("Computador", "Computer");

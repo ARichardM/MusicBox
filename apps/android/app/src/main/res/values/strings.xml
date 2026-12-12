@@ -134,4 +134,5 @@
     <string name="color_primario">Accent color</string>
     <string name="color_azul">Blue</string>
     <string name="color_naranjo">Orange</string>
+    <string name="autorizar_otro_dispositivo">Authorize another device</string>
 </resources>

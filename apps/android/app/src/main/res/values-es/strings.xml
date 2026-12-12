@@ -134,4 +134,5 @@
     <string name="color_primario">Color primario</string>
     <string name="color_azul">Azul</string>
     <string name="color_naranjo">Naranjo</string>
+    <string name="autorizar_otro_dispositivo">Autorizar otro dispositivo</string>
 </resources>

@@ -1,5 +1,18 @@
 # Historial de versiones
 
+## 2.4.14 — 12 de diciembre de 2026
+
+### Android
+
+- **El QR se escanea desde la app:** en Configuración → «Autorizar otro dispositivo» la cámara lee el código que muestra Windows o la Web, se confirma en pantalla y la app entrega el permiso con la cuenta de Google.
+- El equipo que espera abre su propia sesión; el teléfono no comparte la suya.
+- Si el código caduca, ya se usó o no es de MusicBox, la app lo avisa sin cerrarse.
+- El permiso de cámara se pide solo al escanear.
+
+### Android, Windows y Web
+
+- Versión de aplicación `2.4.14` (`versionCode 32`).
+
 ## 2.4.13 — 12 de diciembre de 2026
 
 ### Android, Windows y Web
