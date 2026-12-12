@@ -2786,6 +2786,7 @@ function updatePlayerBarUI(track) {
   });
 
   highlightPlayingTracks();
+  renderSideQueue();
 }
 
 function highlightPlayingTracks() {
@@ -2862,6 +2863,36 @@ function renderQueue() {
       playTrack(track, true);
     });
     list.appendChild(row);
+  });
+  renderSideQueue();
+}
+
+// «A continuación»: la parte que queda por sonar, para llenar el panel lateral.
+function renderSideQueue() {
+  const container = document.getElementById("side-queue");
+  const list = document.getElementById("side-queue-list");
+  if (!container || !list) return;
+  const upcoming = state.queue.slice(state.queueIndex + 1, state.queueIndex + 31);
+  list.textContent = "";
+  container.hidden = upcoming.length === 0;
+  if (!upcoming.length) return;
+  upcoming.forEach((track, offset) => {
+    const item = document.createElement("div");
+    item.className = "side-queue-item";
+    item.innerHTML = `
+      <img src="${escapeHTML(track.thumbnail || "logo_complete.png")}" alt="" loading="lazy" />
+      <div class="side-queue-meta">
+        <div class="side-queue-name">${escapeHTML(track.title || "")}</div>
+        <div class="side-queue-artist">${escapeHTML(track.artist || "")}</div>
+      </div>`;
+    item.addEventListener("click", () => {
+      const at = state.queueIndex + 1 + offset;
+      if (at < state.queue.length) {
+        state.queueIndex = at;
+        playTrack(state.queue[at], true);
+      }
+    });
+    list.appendChild(item);
   });
 }
 

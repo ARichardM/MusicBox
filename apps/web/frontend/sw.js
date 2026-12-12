@@ -1,4 +1,4 @@
-const CACHE_NAME = "musicbox-cache-v2.4.18";
+const CACHE_NAME = "musicbox-cache-v2.4.19";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

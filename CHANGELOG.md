@@ -1,5 +1,16 @@
 # Historial de versiones
 
+## 2.4.19 — 12 de diciembre de 2026
+
+### Windows y Web
+
+- **«A continuación» en el panel:** el reproductor lateral muestra lo que viene en la cola, así el espacio libre queda ocupado con algo útil y se puede saltar a cualquier canción siguiente con un toque.
+- **Portada más contenida** para dejar sitio a la cola, y controles al pie del panel.
+
+### Android, Windows y Web
+
+- Versión de aplicación `2.4.19` (`versionCode 37`).
+
 ## 2.4.18 — 12 de diciembre de 2026
 
 ### Windows y Web
