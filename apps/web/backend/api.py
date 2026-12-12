@@ -159,7 +159,7 @@ async def health():
         "status": "ok",
         "app": "MusicBox Web",
         "version": "2.4.13",
-        "build": "release-v2412",
+        "build": "release-v2413",
         "has_cookies": COOKIE_PATH.is_file() and COOKIE_PATH.stat().st_size > 0,
         "stream_blocked": provider_blocked(),
         "downloads_enabled": web_downloads_enabled(),
