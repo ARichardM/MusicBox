@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "2.4.17"
+  #define AppVersion "2.4.18"
 #endif
 
 [Setup]

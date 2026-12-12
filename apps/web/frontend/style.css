@@ -2620,25 +2620,54 @@ yt-media.yt-media-hidden { position:fixed; left:-10000px; top:0; width:320px; he
 
 :root { --side-player-width: 380px; }
 
-.app-layout,
-.player-bar {
-  transition: width 0.42s cubic-bezier(0.22, 0.8, 0.22, 1),
-              height 0.42s cubic-bezier(0.22, 0.8, 0.22, 1),
-              transform 0.42s cubic-bezier(0.22, 0.8, 0.22, 1),
-              padding 0.42s cubic-bezier(0.22, 0.8, 0.22, 1);
+/* El ancho se queda en 100vw y el hueco del panel se anima con padding:
+   así el contenido nunca se desborda ni se recorta a mitad de la transición. */
+.app-layout {
+  width: 100vw;
+  padding-right: 0;
+  transition: padding-right 0.34s cubic-bezier(0.22, 0.8, 0.22, 1),
+              height 0.34s cubic-bezier(0.22, 0.8, 0.22, 1);
 }
 
 body.player-side .app-layout {
-  width: calc(100vw - var(--side-player-width));
+  width: 100vw;
   height: 100vh;
+  padding-right: var(--side-player-width);
+  background: var(--bg-sidebar);
+  /* Al aparecer el panel el contenido se aparta de golpe y el panel entra con el
+     fundido: animar el hueco aquí dejaría el contenido debajo del panel. */
+  transition: none;
+}
+
+/* La barra lateral ocupa todo el alto: sin franja negra bajo ella. */
+body.player-side .sidebar { height: 100dvh; }
+
+/* La lista es una tarjeta con las esquinas izquierdas redondeadas, como en escritorio. */
+body.player-side #main-content {
+  background: var(--bg-surface);
+  border-radius: 24px 0 0 24px;
+}
+
+body.player-side .drawer { right: var(--side-player-width); }
+
+/* El reproductor salta de sitio en un solo fotograma y entra con un fundido corto:
+   morfear su geometría dejaría restos encima del contenido. */
+@keyframes playerSwitch {
+  from { opacity: 0.2; }
+  to { opacity: 1; }
+}
+
+.player-bar.player-switch {
+  animation: playerSwitch 0.26s cubic-bezier(0.22, 0.8, 0.22, 1);
 }
 
 body.player-side .player-bar {
   width: var(--side-player-width);
   height: 100vh;
   transform: translateX(calc(100vw - var(--side-player-width)));
+  background-color: var(--bg-surface);
   border-top: 0;
-  border-left: 1px solid var(--border-subtle);
+  border-left: 0;
   padding: 26px 22px 20px;
   flex-direction: column;
   align-items: stretch;

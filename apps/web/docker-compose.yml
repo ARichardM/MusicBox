@@ -1,6 +1,6 @@
 services:
   musicbox_web:
-    image: musicbox-web:2.4.17
+    image: musicbox-web:2.4.18
     build:
       context: ./backend
       dockerfile: Dockerfile
