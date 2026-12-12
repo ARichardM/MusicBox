@@ -1,5 +1,24 @@
 # Historial de versiones
 
+## 2.4.17 — 12 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **Canciones similares:** en el menú de una canción hay una opción que abre la radio de YouTube Music con canciones parecidas; cada una se reproduce de inmediato o se suma a la cola.
+
+### Windows
+
+- **Reproductor lateral:** en pantallas anchas el reproductor pasa a la derecha con la portada grande y la barra inferior desaparece; al angostar la ventana vuelve la barra de siempre, con una transición suave.
+
+### Web
+
+- **Reproductor lateral:** el mismo comportamiento que en escritorio, sin solapes ni scroll horizontal.
+- **Navegación móvil:** se quita el botón duplicado de Configuración; la configuración se abre desde el perfil.
+
+### Android, Windows y Web
+
+- Versión de aplicación `2.4.17` (`versionCode 35`).
+
 ## 2.4.16 — 12 de diciembre de 2026
 
 ### Web

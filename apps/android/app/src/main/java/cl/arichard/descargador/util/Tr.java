@@ -56,7 +56,11 @@ public final class Tr {
         m.put("Seleccionado", "Selected");
         m.put("Artista", "Artist");
         m.put("Buscando canciones similares…", "Finding similar songs…");
+        m.put("Canciones similares", "Similar songs");
         m.put("Ver alternativas", "See alternatives");
+        m.put("Basadas en «%s»", "Based on «%s»");
+        m.put("No se pudieron cargar las canciones similares. Toca para reintentar.", "Could not load similar songs. Tap to retry.");
+        m.put("No encontramos canciones similares a esta.", "We found no similar songs for this one.");
         m.put("Esta canción no tiene video disponible", "This song has no video available");
         m.put("Actual", "Current");
         m.put("¿Reemplazar la canción?", "Replace the song?");

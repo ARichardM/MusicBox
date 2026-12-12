@@ -399,6 +399,24 @@ async function showAlternatives(track) {
   } catch { body.textContent = 'No se pudo buscar. Revisa tu conexión e inténtalo de nuevo.'; }
 }
 
+async function showSimilar(track) {
+  const videoId = String(track.id || '').replace(/^local:/, '');
+  const body = document.createElement('div'); body.className = 'modal-body tracks-list'; body.textContent = 'Buscando canciones similares…';
+  const dialog = openDialog('Canciones similares', body);
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) { body.textContent = 'Esta canción no tiene similares disponibles.'; return; }
+  try {
+    const response = await fetch(apiUrl(`api/related/${videoId}?count=15`));
+    if (!response.ok) throw new Error();
+    const tracks = await response.json();
+    body.replaceChildren();
+    (Array.isArray(tracks) ? tracks : []).filter(t => t && t.id && t.id !== track.id && t.kind !== 'video').slice(0, 15).forEach(t => {
+      const row = createTrackRow(t); body.append(row);
+      row.addEventListener('click', e => { if (!e.target.closest('.row-actions')) dialog.close(); });
+    });
+    if (!body.children.length) body.textContent = 'No se encontraron canciones similares.';
+  } catch { body.textContent = 'No se pudo buscar. Revisa tu conexión e inténtalo de nuevo.'; }
+}
+
 function setupAccessibility() {
   const enhance = root => {
     root.querySelectorAll('button').forEach(button => {
@@ -452,11 +470,9 @@ document.addEventListener('DOMContentLoaded', () => {
     saveBlob(stored.audioBlob, (track.title || track.id).replace(/[\\/:*?"<>|]/g, '_') + '.' + extension);
   }, 'context-item');
   save.id='ctx-save-file'; menu.append(save);
-  for (const [label, icon, action] of [['Ver alternativas', 'sparkle', showAlternatives], ['Información de la canción', 'info', showTrackInfo]]) {
+  for (const [label, icon, action] of [['Canciones similares', 'music', showSimilar], ['Ver alternativas', 'sparkle', showAlternatives], ['Información de la canción', 'info', showTrackInfo]]) {
     menu.append(actionButton(label, icon, () => { const track = state.contextMenuTrack; closeTrackContextMenu(); if (track) action(track); }, 'context-item'));
   }
-  const mobileSettings = actionButton('Configuración', 'more', () => document.getElementById('settings-btn').click(), 'nav-item mobile-settings');
-  document.querySelector('.nav-section').append(mobileSettings);
   const nav = document.getElementById('nav-library');
   nav.querySelector('.nav-label').dataset.desktopLabel = 'Mi música';
   const mobileHeader = document.createElement('div'); mobileHeader.className = 'mobile-player-top';

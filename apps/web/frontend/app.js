@@ -3111,6 +3111,16 @@ function setupUIListeners() {
   });
   window.MusicBoxConnect?.bindUI();
 
+  // En pantallas anchas el reproductor pasa a la derecha y la barra inferior desaparece.
+  const sidePlayerQuery = window.matchMedia("(min-width: 1200px)");
+  const syncPlayerSide = () => {
+    document.body.classList.toggle("player-side", sidePlayerQuery.matches);
+  };
+  if (sidePlayerQuery.addEventListener) sidePlayerQuery.addEventListener("change", syncPlayerSide);
+  else if (sidePlayerQuery.addListener) sidePlayerQuery.addListener(syncPlayerSide);
+  syncPlayerSide();
+
+
   // Cajones de Letras y Cola
   const lyricsBtn = document.getElementById("lyrics-toggle-btn");
   const lyricsDrawer = document.getElementById("lyrics-drawer");

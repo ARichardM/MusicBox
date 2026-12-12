@@ -2611,3 +2611,92 @@ yt-media.yt-media-hidden { position:fixed; left:-10000px; top:0; width:320px; he
 
 .player-expanded .now-playing-subrow { justify-content: center; flex-wrap: wrap; margin-top: 8px; }
 .player-expanded .now-playing-subrow .now-playing-artist { margin-top: 0; }
+
+/* ==========================================================================
+   Reproductor lateral en pantallas grandes
+   En escritorio ancho el reproductor vive a la derecha, con la portada grande,
+   y la barra inferior desaparece. Al angostar, vuelve la barra de siempre.
+   ========================================================================== */
+
+:root { --side-player-width: 380px; }
+
+.app-layout,
+.player-bar {
+  transition: width 0.42s cubic-bezier(0.22, 0.8, 0.22, 1),
+              height 0.42s cubic-bezier(0.22, 0.8, 0.22, 1),
+              transform 0.42s cubic-bezier(0.22, 0.8, 0.22, 1),
+              padding 0.42s cubic-bezier(0.22, 0.8, 0.22, 1);
+}
+
+body.player-side .app-layout {
+  width: calc(100vw - var(--side-player-width));
+  height: 100vh;
+}
+
+body.player-side .player-bar {
+  width: var(--side-player-width);
+  height: 100vh;
+  transform: translateX(calc(100vw - var(--side-player-width)));
+  border-top: 0;
+  border-left: 1px solid var(--border-subtle);
+  padding: 26px 22px 20px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 18px;
+  overflow-y: auto;
+}
+
+body.player-side .player-left {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  width: 100%;
+  min-width: 0;
+  gap: 16px;
+}
+
+body.player-side .now-playing-cover-wrap {
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  aspect-ratio: 1 / 1;
+  border-radius: 18px;
+}
+
+body.player-side .now-playing-info {
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+body.player-side .now-playing-title { font-size: 17px; }
+body.player-side .now-playing-artist { font-size: 13px; }
+
+body.player-side .player-center {
+  width: 100%;
+  max-width: none;
+  flex-direction: column-reverse;
+  gap: 16px;
+}
+
+body.player-side .player-controls { gap: 24px; }
+
+body.player-side .player-right {
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  gap: 18px;
+}
+
+body.player-side .volume-container { width: 140px; }
+
+body.player-side .video-dock {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  right: 0;
+  bottom: 0;
+}
+
+body.player-side .player-expand-btn { display: none; }
