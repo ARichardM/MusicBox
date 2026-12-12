@@ -95,6 +95,44 @@ class StreamFallbackTests(unittest.TestCase):
             self.assertTrue(Path(result).is_file())
         self.assertEqual(len(youtube_streams.CLIENT_SETS), len(attempts), "Antes de descargar se probaron todos los clientes")
 
+    def test_fast_audio_resolves_m4a_via_innertube_and_caches_visitor(self):
+        import json
+        from unittest.mock import MagicMock
+
+        youtube_streams._visitor_cache = (0.0, "")
+        calls = []
+
+        def opener(request, timeout=0):
+            calls.append(request.full_url)
+            resp = MagicMock(status=206 if "googlevideo" in request.full_url else 200)
+            resp.__enter__.return_value = resp
+            if "sw.js_data" in request.full_url:
+                resp.read.return_value = b'["Cg1234567890ABCDEFGHIJKLMN"]'
+            elif "youtubei/v1/player" in request.full_url:
+                resp.read.return_value = json.dumps({
+                    "playabilityStatus": {"status": "OK"},
+                    "videoDetails": {"title": "Cancion", "author": "Artista", "lengthSeconds": "200"},
+                    "streamingData": {"adaptiveFormats": [
+                        {"itag": 251, "mimeType": "audio/webm", "bitrate": 160000,
+                         "url": "https://rr.googlevideo.com/webm", "contentLength": "3000000"},
+                        {"itag": 140, "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "bitrate": 128000,
+                         "url": "https://rr.googlevideo.com/m4a", "contentLength": "3200000"},
+                    ]},
+                }).encode()
+            else:
+                resp.read.return_value = b"ab"
+            return resp
+
+        info = youtube_streams.resolve_fast_audio("https://www.youtube.com/watch?v=TiebZllW8As", opener=opener)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["url"], "https://rr.googlevideo.com/m4a")
+        self.assertEqual(info["ext"], "m4a")
+        # La segunda llamada reutiliza visitorData en caché sin volver a pedir sw.js_data.
+        calls.clear()
+        second = youtube_streams.resolve_fast_audio("https://www.youtube.com/watch?v=a5uQMwRMHcs", opener=opener)
+        self.assertIsNotNone(second)
+        self.assertFalse(any("sw.js_data" in url for url in calls))
+
 
 if __name__ == "__main__":
     unittest.main()
