@@ -1,3 +1,3 @@
 """Versión publicada de MusicBox para escritorio."""
 
-__version__ = "2.4.17"
+__version__ = "2.4.18"

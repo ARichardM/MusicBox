@@ -3114,7 +3114,15 @@ function setupUIListeners() {
   // En pantallas anchas el reproductor pasa a la derecha y la barra inferior desaparece.
   const sidePlayerQuery = window.matchMedia("(min-width: 1200px)");
   const syncPlayerSide = () => {
-    document.body.classList.toggle("player-side", sidePlayerQuery.matches);
+    const side = sidePlayerQuery.matches;
+    if (document.body.classList.contains("player-side") === side) return;
+    document.body.classList.toggle("player-side", side);
+    const bar = document.getElementById("bottom-player");
+    if (bar) {
+      bar.classList.remove("player-switch");
+      void bar.offsetWidth;
+      bar.classList.add("player-switch");
+    }
   };
   if (sidePlayerQuery.addEventListener) sidePlayerQuery.addEventListener("change", syncPlayerSide);
   else if (sidePlayerQuery.addListener) sidePlayerQuery.addListener(syncPlayerSide);

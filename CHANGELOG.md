@@ -1,5 +1,17 @@
 # Historial de versiones
 
+## 2.4.18 — 12 de diciembre de 2026
+
+### Windows y Web
+
+- **Reproductor dentro de la biblioteca:** el panel se integra en el mismo bloque de la lista, sin bloque aparte, con la portada grande y el contenido apartándose a su izquierda.
+- **Sin franjas negras:** la barra lateral ocupa todo el alto y la lista es una tarjeta con las esquinas izquierdas redondeadas, como en escritorio.
+- **Cambio suave:** al entrar o salir del modo lateral el reproductor aparece con un fundido corto, sin saltos ni solapes.
+
+### Android, Windows y Web
+
+- Versión de aplicación `2.4.18` (`versionCode 36`).
+
 ## 2.4.17 — 12 de diciembre de 2026
 
 ### Android, Windows y Web
