@@ -10,13 +10,21 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import cl.arichard.descargador.model.SearchResult;
 
-/** Consultas rápidas al endpoint web interno de YouTube (~0.5 s, frente a varios segundos con yt-dlp). */
+/** Consultas rápidas al endpoint web interno de YouTube (~0.1-0.5 s, frente a muchos segundos con yt-dlp). */
 public final class YoutubeApi {
     private static final String BASE = "https://www.youtube.com/youtubei/v1/";
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+    private static final String VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+    private static final Pattern VISITOR_PATTERN = Pattern.compile("\"(Cg[a-zA-Z0-9_%-]{20,})\"");
+    private static final long VISITOR_TTL_MS = 30L * 60L * 1000L;
+    private static final Object VISITOR_LOCK = new Object();
+    private static String cachedVisitorData = "";
+    private static long visitorFetchedAtMs = 0L;
 
     private YoutubeApi() {}
 
@@ -125,5 +133,138 @@ public final class YoutubeApi {
                     "https://www.youtube.com/watch?v=" + id));
         }
         return found;
+    }
+
+    private static String getVisitorData(boolean forceRefresh) throws Exception {
+        long now = System.currentTimeMillis();
+        synchronized (VISITOR_LOCK) {
+            if (!forceRefresh && !cachedVisitorData.isEmpty() && (now - visitorFetchedAtMs) < VISITOR_TTL_MS) {
+                return cachedVisitorData;
+            }
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://www.youtube.com/sw.js_data").openConnection();
+        try {
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(6000);
+            conn.setRequestProperty("User-Agent", VISIONOS_UA);
+            if (conn.getResponseCode() != 200) return "";
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] chunk = new byte[8192]; int n;
+                while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            }
+            Matcher m = VISITOR_PATTERN.matcher(buf.toString("UTF-8"));
+            if (!m.find()) return "";
+            String visitor = m.group(1);
+            synchronized (VISITOR_LOCK) {
+                cachedVisitorData = visitor;
+                visitorFetchedAtMs = System.currentTimeMillis();
+            }
+            return visitor;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /**
+     * Resuelve el enlace directo de audio vía InnerTube VISIONOS (~150-300 ms, sin arrancar Python/yt-dlp ni base.js).
+     * Devuelve un JSON compatible con PlayerManager (url, http_headers, filesize, duration) o {@code null} para usar yt-dlp.
+     */
+    public static JSONObject resolveAudioStream(String videoId) {
+        if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) return null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                String visitor = getVisitorData(attempt > 0);
+                if (visitor == null || visitor.isEmpty()) return null;
+                JSONObject client = new JSONObject()
+                        .put("clientName", "VISIONOS")
+                        .put("clientVersion", "1.02")
+                        .put("deviceMake", "Apple")
+                        .put("deviceModel", "RealityDevice17,1")
+                        .put("userAgent", VISIONOS_UA)
+                        .put("osName", "visionOS")
+                        .put("osVersion", "26.5.23O471")
+                        .put("visitorData", visitor)
+                        .put("hl", "es")
+                        .put("gl", "CL");
+                JSONObject fields = new JSONObject()
+                        .put("videoId", videoId)
+                        .put("context", new JSONObject().put("client", client))
+                        .put("contentCheckOk", true)
+                        .put("racyCheckOk", true);
+                conn = (HttpURLConnection) new URL(BASE + "player?prettyPrint=false").openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(7000);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("User-Agent", VISIONOS_UA);
+                conn.setRequestProperty("X-YouTube-Client-Name", "101");
+                conn.setRequestProperty("X-YouTube-Client-Version", "1.02");
+                conn.setRequestProperty("X-Goog-Visitor-Id", visitor);
+                conn.getOutputStream().write(fields.toString().getBytes("UTF-8"));
+                if (conn.getResponseCode() != 200) continue;
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] chunk = new byte[8192]; int n;
+                    while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                }
+                JSONObject data = new JSONObject(buf.toString("UTF-8"));
+                JSONObject playability = data.optJSONObject("playabilityStatus");
+                String status = playability == null ? "" : playability.optString("status", "");
+                if ("LOGIN_REQUIRED".equals(status) && attempt == 0) continue;
+                if (!"OK".equals(status)) return null;
+                JSONObject streaming = data.optJSONObject("streamingData");
+                JSONArray adaptive = streaming == null ? null : streaming.optJSONArray("adaptiveFormats");
+                if (adaptive == null) return null;
+                JSONObject best = null;
+                boolean bestIsMp4 = false;
+                int bestBitrate = -1;
+                for (int i = 0; i < adaptive.length(); i++) {
+                    JSONObject fmt = adaptive.optJSONObject(i);
+                    if (fmt == null) continue;
+                    String mime = fmt.optString("mimeType", "");
+                    String url = fmt.optString("url", "");
+                    if (!mime.startsWith("audio/") || url.isEmpty()) continue;
+                    boolean isMp4 = mime.contains("mp4");
+                    int bitrate = fmt.optInt("bitrate", 0);
+                    if (best == null || (isMp4 && !bestIsMp4) || (isMp4 == bestIsMp4 && bitrate > bestBitrate)) {
+                        best = fmt;
+                        bestIsMp4 = isMp4;
+                        bestBitrate = bitrate;
+                    }
+                }
+                if (best == null) return null;
+                long size = 0;
+                try {
+                    String clen = best.optString("contentLength", "");
+                    if (!clen.isEmpty()) size = Long.parseLong(clen);
+                } catch (NumberFormatException ignored) {}
+                JSONObject details = data.optJSONObject("videoDetails");
+                double duration = 0;
+                if (details != null) {
+                    try { duration = Double.parseDouble(details.optString("lengthSeconds", "0")); }
+                    catch (NumberFormatException ignored) {}
+                }
+                if (duration <= 0) {
+                    try { duration = Double.parseDouble(best.optString("approxDurationMs", "0")) / 1000.0; }
+                    catch (NumberFormatException ignored) {}
+                }
+                JSONObject result = new JSONObject();
+                result.put("url", best.getString("url"));
+                result.put("http_headers", new JSONObject().put("User-Agent", VISIONOS_UA));
+                if (size > 0) result.put("filesize", size);
+                if (duration > 0) result.put("duration", duration);
+                result.put("protocol", "https");
+                return result;
+            } catch (Exception ignored) {
+                if (attempt == 0) continue;
+                return null;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return null;
     }
 }

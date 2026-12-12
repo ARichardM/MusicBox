@@ -70,7 +70,7 @@ Las portadas geométricas se crearon para estas capturas; no son carátulas ofic
 | **Inicio y descubrimiento** | Busca canciones, videos, álbumes, artistas y playlists con filtros y carga progresiva. Las recomendaciones «Para ti» se adaptan a lo que escuchas. |
 | **Artistas** | Página de cada artista con sus canciones más escuchadas, todas sus canciones, álbumes y sencillos. |
 | **Descargas** | Descarga MP3 o MP4 en Windows y Android, con calidad a elegir, progreso e historial. En la web puedes importar y escuchar archivos locales guardados en IndexedDB. |
-| **Cuenta y MusicBox Connect** | Inicia sesión con Google para sincronizar tu biblioteca y preferencias, controlar la reproducción en otro dispositivo y transferir la escucha entre Android, Windows y Web. |
+| **Cuenta y MusicBox Connect** | Inicia sesión con Google para sincronizar tu biblioteca y preferencias, controlar la reproducción en otro dispositivo y transferir la escucha entre Android, Windows y Web. En Windows y en la web también puedes entrar con un **código QR**: otro dispositivo ya autenticado lo aprueba, sin escribir contraseñas en un equipo ajeno. |
 | **Idiomas** | Español e inglés, según el idioma del sistema o el que elijas en Configuración. |
 | **Actualizaciones** | Aviso de versión nueva con sus novedades; en Windows se instala sola y verificada. |
 | **Diseño** | Tema claro/oscuro, color primario personalizable (azul o naranjo), diálogos con desenfoque de fondo (*backdrop blur*), skeleton shimmer y diseño responsive. |

@@ -10,37 +10,52 @@
   <link rel="icon" type="image/x-icon" href="favicon.ico">
   <link rel="icon" type="image/png" sizes="192x192" href="logo_cube.png">
   <link rel="apple-touch-icon" href="logo_cube.png">
-  <link rel="stylesheet" href="style.css?build=2.4.12">
-  <link rel="stylesheet" href="experience.css?build=2.4.12">
-  <link rel="stylesheet" href="pages.css?build=2.4.12">
+  <link rel="stylesheet" href="style.css?build=2.4.13">
+  <link rel="stylesheet" href="experience.css?build=2.4.13">
+  <link rel="stylesheet" href="pages.css?build=2.4.13">
 </head>
 <body>
   <!-- Pantalla de Login (Exacta a Desktop Main.qml:800-810) -->
   <div class="login-screen-overlay" id="login-overlay" style="display:none;">
     <div class="login-dialog-box">
-      <div class="brand-mark" id="login-brand-mark" style="width:92px;height:92px;margin:0 auto 16px;">
-        <div class="brand-glow" style="width:115px;height:115px;opacity:0.85;"></div>
-        <img src="logo_cube.png" style="width:92px;height:92px;" class="brand-cube" alt="MusicBox" draggable="false">
-        <canvas id="login-brand-canvas" width="184" height="184" style="width:92px;height:92px;"></canvas>
+      <div class="login-side">
+        <div class="brand-mark" id="login-brand-mark" style="width:92px;height:92px;margin:0 auto 16px;">
+          <div class="brand-glow" style="width:115px;height:115px;opacity:0.85;"></div>
+          <img src="logo_cube.png" style="width:92px;height:92px;" class="brand-cube" alt="MusicBox" draggable="false">
+          <canvas id="login-brand-canvas" width="184" height="184" style="width:92px;height:92px;"></canvas>
+        </div>
+
+        <h1 class="login-title">Tu música, en todos lados</h1>
+        <p class="login-subtitle">Inicia sesión para sincronizar tu biblioteca, favoritos, playlists y preferencias.</p>
+
+        <button class="google-login-button" id="google-login-btn">
+          <img src="icons/google.svg" class="google-logo" alt="">
+          <span id="google-login-label">Continuar con Google</span>
+        </button>
+
+        <button class="qr-login-button" id="qr-login-btn" type="button">
+          <img src="icons/scan.svg" class="qr-login-icon" alt="">
+          <span>Iniciar sesión con QR</span>
+        </button>
+
+        <div class="login-spinner-wrap" id="login-spinner" style="display:none;">
+          <div class="spinner-ring"></div>
+        </div>
+
+        <div class="login-error-text" id="login-error-text" style="display:none;"></div>
+
+        <button class="guest-login-button" id="guest-login-btn">Continuar como invitado</button>
+
+        <p class="login-footer-hint">Las descargas permanecen únicamente en este dispositivo.</p>
       </div>
 
-      <h1 class="login-title">Tu música, en todos lados</h1>
-      <p class="login-subtitle">Inicia sesión para sincronizar tu biblioteca, favoritos, playlists y preferencias.</p>
-
-      <button class="google-login-button" id="google-login-btn">
-        <img src="icons/google.svg" class="google-logo" alt="">
-        <span id="google-login-label">Continuar con Google</span>
-      </button>
-
-      <div class="login-spinner-wrap" id="login-spinner" style="display:none;">
-        <div class="spinner-ring"></div>
+      <div class="qr-login-panel" id="qr-login-panel" hidden>
+        <p class="qr-login-hint">Escanea el código con la cámara y apruébalo en MusicBox.</p>
+        <div class="qr-login-frame"><img id="qr-login-image" alt="" draggable="false"></div>
+        <p class="qr-login-code" id="qr-login-code"></p>
+        <p class="qr-login-status" id="qr-login-status" role="status" aria-live="polite"></p>
+        <button class="qr-cancel" id="qr-login-cancel" type="button">Cancelar</button>
       </div>
-
-      <div class="login-error-text" id="login-error-text" style="display:none;"></div>
-
-      <button class="guest-login-button" id="guest-login-btn">Continuar como invitado</button>
-
-      <p class="login-footer-hint">Las descargas permanecen únicamente en este dispositivo.</p>
     </div>
   </div>
 
@@ -180,6 +195,7 @@
         </button>
         <button class="play-pause-btn" id="play-pause-btn" title="Reproducir / Pausar">
           <img src="icons/play.svg" id="play-pause-icon" alt="Play">
+          <span class="mobile-play-loading-ring" aria-hidden="true"><span class="mobile-play-loading-arc"></span></span>
         </button>
         <button class="control-btn" id="next-btn" title="Siguiente">
           <img src="icons/next.svg" class="nav-icon" alt="Siguiente">
@@ -354,7 +370,7 @@
           <div class="settings-row">
             <div class="settings-info-text">
               <div class="setting-name" style="font-size:18px;">MusicBox</div>
-              <div class="setting-desc">Versión 2.4.12 Web</div>
+              <div class="setting-desc">Versión 2.4.13 Web</div>
             </div>
             <div class="badge-uptodate">
               <span class="badge-dot"></span>
@@ -475,20 +491,20 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
   <script src="runtime-config.js"></script>
-  <script src="images.js?build=2.4.12"></script>
-  <script src="core.js?build=2.4.12"></script>
-  <script src="ytmedia.js?build=2.4.12"></script>
-  <script src="app.js?build=2.4.12"></script>
-  <script src="stats.js?build=2.4.12"></script>
-  <script src="parity.js?build=2.4.12"></script>
-  <script src="i18n.js?build=2.4.12"></script>
-  <script src="experience.js?build=2.4.12"></script>
-  <script src="account.js?build=2.4.12"></script>
-  <script src="connect.js?build=2.4.12"></script>
-  <script src="mixbar.js?build=2.4.12"></script>
-  <script src="session.js?build=2.4.12"></script>
-  <script src="pages.js?build=2.4.12"></script>
-  <script src="selects.js?build=2.4.12"></script>
-  <script src="motion.js?build=2.4.12"></script>
+  <script src="images.js?build=2.4.13"></script>
+  <script src="core.js?build=2.4.13"></script>
+  <script src="ytmedia.js?build=2.4.13"></script>
+  <script src="app.js?build=2.4.13"></script>
+  <script src="stats.js?build=2.4.13"></script>
+  <script src="parity.js?build=2.4.13"></script>
+  <script src="i18n.js?build=2.4.13"></script>
+  <script src="experience.js?build=2.4.13"></script>
+  <script src="account.js?build=2.4.13"></script>
+  <script src="connect.js?build=2.4.13"></script>
+  <script src="mixbar.js?build=2.4.13"></script>
+  <script src="session.js?build=2.4.13"></script>
+  <script src="pages.js?build=2.4.13"></script>
+  <script src="selects.js?build=2.4.13"></script>
+  <script src="motion.js?build=2.4.13"></script>
 </body>
 </html>

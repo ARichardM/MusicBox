@@ -2,19 +2,141 @@
 
 from __future__ import annotations
 
+import json
+import re
+import threading
+import time
 import urllib.request
 import tempfile
 import uuid
 from pathlib import Path
 
-# «android» solo va primero: medido, tarda ~2 s y su enlace funciona, mientras que «android_vr,android» elige el formato
-# de android_vr, que falla la validación y añade ~2,3 s en cada canción. Los demás quedan como respaldo.
-CLIENT_SETS = ("android", "web,android", "android_vr,android", "ios,web")
+# None (cliente por defecto de yt-dlp) va primero: sigue los cambios anti-bot/PO-token de YouTube
+# igual que las descargas y entrega audio directo (m4a) en ~1,5 s. Los clientes fijos quedan como respaldo.
+CLIENT_SETS = (None, "android", "web,android", "android_vr,android", "ios,web")
 AUDIO_FORMAT = ("bestaudio[ext=m4a][protocol^=http]/bestaudio[protocol^=http]/"
                 "best[ext=mp4][protocol^=http]/best[protocol^=http]")
 # Video: un solo archivo con imagen y sonido, porque el reproductor no puede unir pistas separadas.
 VIDEO_FORMAT = ("best[ext=mp4][height<=720][protocol^=http]/best[ext=mp4][protocol^=http]/"
                 "best[protocol^=http]")
+
+_VISIONOS_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+)
+_VIDEO_ID_RE = re.compile(r"(?:[?&]v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})\b")
+_VISITOR_RE = re.compile(r'"(Cg[a-zA-Z0-9_%-]{20,})"')
+_visitor_lock = threading.Lock()
+_visitor_cache: tuple[float, str] = (0.0, "")
+_VISITOR_TTL = 1800.0
+
+
+def _extract_video_id(url: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", url or ""):
+        return url
+    match = _VIDEO_ID_RE.search(url or "")
+    return match.group(1) if match else ""
+
+
+def _get_visitor_data(opener=urllib.request.urlopen, force_refresh: bool = False) -> str:
+    global _visitor_cache
+    now = time.monotonic()
+    with _visitor_lock:
+        if not force_refresh and _visitor_cache[1] and (now - _visitor_cache[0]) < _VISITOR_TTL:
+            return _visitor_cache[1]
+    req = urllib.request.Request("https://www.youtube.com/sw.js_data", headers={"User-Agent": _VISIONOS_UA})
+    with opener(req, timeout=6) as resp:
+        raw = resp.read().decode("utf-8", errors="ignore")
+    match = _VISITOR_RE.search(raw)
+    visitor = match.group(1) if match else ""
+    if visitor:
+        with _visitor_lock:
+            _visitor_cache = (time.monotonic(), visitor)
+    return visitor
+
+
+def resolve_fast_audio(url: str, opener=urllib.request.urlopen) -> dict | None:
+    """Resuelve audio directo vía InnerTube VISIONOS (~150 ms, sin base.js ni yt-dlp).
+
+    Devuelve un dict compatible con yt-dlp o ``None`` para caer al respaldo con yt-dlp.
+    """
+    video_id = _extract_video_id(url)
+    if not video_id:
+        return None
+    for attempt in range(2):
+        try:
+            visitor = _get_visitor_data(opener, force_refresh=(attempt > 0))
+            if not visitor:
+                return None
+            payload = json.dumps({
+                "videoId": video_id,
+                "context": {
+                    "client": {
+                        "clientName": "VISIONOS",
+                        "clientVersion": "1.02",
+                        "deviceMake": "Apple",
+                        "deviceModel": "RealityDevice17,1",
+                        "userAgent": _VISIONOS_UA,
+                        "osName": "visionOS",
+                        "osVersion": "26.5.23O471",
+                        "visitorData": visitor,
+                        "hl": "es",
+                        "gl": "CL",
+                    }
+                },
+                "contentCheckOk": True,
+                "racyCheckOk": True,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": _VISIONOS_UA,
+                    "X-YouTube-Client-Name": "101",
+                    "X-YouTube-Client-Version": "1.02",
+                    "X-Goog-Visitor-Id": visitor,
+                },
+            )
+            with opener(req, timeout=7) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            status = (data.get("playabilityStatus") or {}).get("status", "")
+            if status == "LOGIN_REQUIRED" and attempt == 0:
+                continue
+            if status != "OK":
+                return None
+            adaptive = (data.get("streamingData") or {}).get("adaptiveFormats") or []
+            audio_fmts = [f for f in adaptive if str(f.get("mimeType", "")).startswith("audio/") and f.get("url")]
+            if not audio_fmts:
+                return None
+            audio_fmts.sort(key=lambda f: (0 if "mp4" in f.get("mimeType", "") else 1, -(int(f.get("bitrate") or 0))))
+            best = audio_fmts[0]
+            stream_url = best["url"]
+            headers = {"User-Agent": _VISIONOS_UA}
+            if not stream_is_reachable(stream_url, headers, opener):
+                return None
+            details = data.get("videoDetails") or {}
+            size = int(best.get("contentLength") or 0) or None
+            duration = float(details.get("lengthSeconds") or 0) or (float(best.get("approxDurationMs") or 0) / 1000.0)
+            if size and duration > 30 and size < duration * 3000:
+                return None
+            return {
+                "id": video_id,
+                "url": stream_url,
+                "http_headers": headers,
+                "filesize": size,
+                "duration": duration,
+                "title": details.get("title") or "",
+                "uploader": details.get("author") or "",
+                "ext": "m4a" if "mp4" in best.get("mimeType", "") else "webm",
+                "format_id": str(best.get("itag") or ""),
+                "protocol": "https",
+            }
+        except Exception:
+            if attempt == 0:
+                continue
+            return None
+    return None
 
 
 def _options(client: str | None, **extra) -> dict:
@@ -48,12 +170,15 @@ def _client_order() -> tuple:
 
 
 def resolve_stream(url: str, extractor, opener=urllib.request.urlopen, video: bool = False) -> dict:
-    """Devuelve la información de yt-dlp con un enlace validado.
+    """Devuelve la información de audio/video con un enlace validado.
 
-    ``extractor(options, url)`` debe devolver el diccionario de información. Se prueba cada
-    cliente hasta encontrar uno cuyo enlace responda; si ninguno responde se relanza el último
-    error o se indica que no hubo enlace reproducible.
+    Para audio intenta primero la vía directa InnerTube VISIONOS (~150 ms) cuando se invoca
+    con el extractor real ``_extract_info``; si no aplica o falla, recorre los clientes de yt-dlp.
     """
+    if not video and opener is urllib.request.urlopen and getattr(extractor, "__name__", "") == "_extract_info":
+        fast = resolve_fast_audio(url, opener)
+        if fast and fast.get("url"):
+            return fast
     last_error: Exception | None = None
     for client in _client_order():
         try:

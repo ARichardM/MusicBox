@@ -89,6 +89,8 @@ class BridgePrefetchTests(unittest.TestCase):
             return str(path)
         downloader = patch.object(youtube_streams, "download_to_cache", side_effect=download)
         downloader.start(); self.addCleanup(downloader.stop)
+        fast = patch.object(youtube_streams, "resolve_fast_audio", return_value=None)
+        fast.start(); self.addCleanup(fast.stop)
 
     def wait(self, condition, timeout=2500):
         for _ in range(timeout // 20):
@@ -122,6 +124,15 @@ class BridgePrefetchTests(unittest.TestCase):
         self.player.mediaStatus.return_value = QMediaPlayer.LoadedMedia
         self.bridge._media_status()
         self.player.setPosition.assert_called_with(61000)
+
+    def test_a_resolved_stream_is_ready_for_the_crossfade_without_a_local_copy(self):
+        item = track("k1")
+        self.assertFalse(self.bridge._stream_ready_for(item))
+        with patch.object(youtube_streams, "resolve_fast_audio", return_value={"url": "https://media.example/fast"}):
+            self.bridge._prefetch_worker(item["url"])
+        self.assertTrue(self.bridge._stream_ready_for(item), "Con el enlace resuelto ya se puede mezclar")
+        self.assertFalse(self.bridge._stream_ready_for({"path": "C:/musica/a.mp3", "url": item["url"]}))
+        self.assertFalse(self.bridge._stream_ready_for(track("k2")))
 
     def test_only_a_few_copies_are_kept(self):
         for index in range(stream_prefetch.PREFETCH_LIMIT + 2):

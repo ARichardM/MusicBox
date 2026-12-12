@@ -543,6 +543,24 @@ function checkAuthSession() {
     if (emailModal) emailModal.textContent = state.user.email || "openmusicbox.duckdns.org";
   }
 
+  // Cierra la sesión en la interfaz cuando ya hay un usuario de Firebase: sirve para Google y para QR.
+  async function completeLogin(fbUser) {
+    const user = {
+      uid: fbUser.uid,
+      name: fbUser.displayName || fbUser.email,
+      email: fbUser.email,
+      photo: fbUser.photoURL || "",
+      authenticated: true,
+      signedInAt: sessionStartedAt(fbUser)
+    };
+    state.user = user;
+    localStorage.setItem("musicbox_user", JSON.stringify(user));
+    loginOverlay.style.display = "none";
+    checkAuthSession();
+    showToast(`Bienvenido, ${user.name}`);
+    await syncWithFirestore(fbUser.uid);
+  }
+
   // Botón Continuar con Google Real
   document.getElementById("google-login-btn").onclick = async () => {
     const spinner = document.getElementById("login-spinner");
@@ -570,24 +588,9 @@ function checkAuthSession() {
       const result = await fbAuth.signInWithPopup(provider);
       const fbUser = result.user;
 
-      const user = {
-        uid: fbUser.uid,
-        name: fbUser.displayName || fbUser.email,
-        email: fbUser.email,
-        photo: fbUser.photoURL || "",
-        authenticated: true,
-        signedInAt: sessionStartedAt(fbUser)
-      };
-      state.user = user;
-      localStorage.setItem("musicbox_user", JSON.stringify(user));
-
       spinner.style.display = "none";
       label.textContent = "Continuar con Google";
-      loginOverlay.style.display = "none";
-      checkAuthSession();
-      showToast(`Bienvenido, ${user.name}`);
-
-      await syncWithFirestore(fbUser.uid);
+      await completeLogin(fbUser);
     } catch (error) {
       console.error("[MusicBox] Error al iniciar sesión con Google:", error);
       spinner.style.display = "none";
@@ -614,6 +617,108 @@ function checkAuthSession() {
       }
     }
   };
+
+  // Inicio de sesión por QR: otro dispositivo ya autenticado aprueba este navegador.
+  const qrLoginButton = document.getElementById("qr-login-btn");
+  const qrLoginPanel = document.getElementById("qr-login-panel");
+  const qrLoginImage = document.getElementById("qr-login-image");
+  const qrLoginCode = document.getElementById("qr-login-code");
+  const qrLoginStatus = document.getElementById("qr-login-status");
+  let qrLoginTimer = null;
+  let qrLoginTicket = null;
+
+  function setQrStatus(message, tone) {
+    qrLoginStatus.textContent = message || "";
+    if (tone) qrLoginStatus.dataset.tone = tone; else delete qrLoginStatus.dataset.tone;
+  }
+
+  function setQrOpen(open) {
+    const box = qrLoginPanel.parentElement;
+    if (box) box.classList.toggle("qr-open", !!open);
+  }
+
+  function stopQrLogin(keepPanel) {
+    clearInterval(qrLoginTimer);
+    qrLoginTimer = null;
+    qrLoginTicket = null;
+    if (!keepPanel) {
+      qrLoginPanel.hidden = true;
+      qrLoginButton.hidden = false;
+      setQrOpen(false);
+      setQrStatus("");
+    }
+  }
+
+  async function adoptQrSession(session) {
+    clearInterval(qrLoginTimer);
+    qrLoginTimer = null;
+    setQrStatus("Listo. Entrando…", "ok");
+    try {
+      const credential = firebase.auth.GoogleAuthProvider.credential(session.google_id_token);
+      const result = await fbAuth.signInWithCredential(credential);
+      stopQrLogin(true);
+      setQrOpen(false);
+      await completeLogin(result.user);
+    } catch (error) {
+      console.error("[MusicBox] No se pudo entrar con el QR:", error);
+      setQrStatus("No se pudo completar el inicio de sesión. Genera un código nuevo.", "error");
+      qrLoginTimer = null;
+      qrLoginTicket = null;
+    }
+  }
+
+  async function pollQrLogin(ticket) {
+    try {
+      const response = await fetch(apiUrl("api/auth/link/poll"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: ticket.code, poll_token: ticket.poll_token })
+      });
+      if (!response.ok) return;
+      const reply = await response.json();
+      if (reply.state === "approved" && reply.session?.google_id_token) {
+        await adoptQrSession(reply.session);
+      } else if (reply.state === "expired") {
+        setQrStatus("El código caducó. Genera uno nuevo.", "error");
+        stopQrLogin();
+      }
+    } catch (_) {
+      // Un corte de red no cancela la espera: el siguiente sondeo lo resuelve.
+    }
+  }
+
+  qrLoginButton.onclick = async () => {
+    if (qrLoginTicket) return;
+    initFirebase();
+    if (!fbAuth) {
+      setQrStatus("El servicio de autenticación aún no está listo. Intenta en unos segundos.", "error");
+      qrLoginPanel.hidden = false;
+      qrLoginButton.hidden = true;
+      setQrOpen(true);
+      return;
+    }
+    qrLoginButton.hidden = true;
+    qrLoginPanel.hidden = false;
+    setQrOpen(true);
+    qrLoginCode.textContent = "";
+    qrLoginImage.removeAttribute("src");
+    setQrStatus("Preparando el código…");
+    try {
+      const response = await fetch(apiUrl("api/auth/link/start"), { method: "POST" });
+      if (!response.ok) throw new Error("start");
+      const ticket = await response.json();
+      qrLoginTicket = ticket;
+      qrLoginImage.src = ticket.qr;
+      qrLoginCode.textContent = ticket.code;
+      setQrStatus("Esperando que apruebes en el teléfono…");
+      qrLoginTimer = setInterval(() => pollQrLogin(ticket), 2000);
+    } catch (_) {
+      setQrStatus("No se pudo generar el código. Revisa la conexión.", "error");
+      qrLoginButton.hidden = false;
+    }
+  };
+
+  document.getElementById("qr-login-cancel").onclick = () => stopQrLogin(false);
 
   // Botón Continuar como Invitado
   document.getElementById("guest-login-btn").onclick = () => {

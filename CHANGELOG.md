@@ -1,5 +1,30 @@
 # Historial de versiones
 
+## 2.4.13 — 12 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **Inicio de sesión por QR:** un equipo sin sesión muestra un código de seis caracteres y otro dispositivo ya autenticado lo aprueba. El código caduca en dos minutos, sirve una sola vez y el equipo que espera recibe su propia sesión, sin compartir la del teléfono.
+- **Streaming más rápido:** el enlace de audio se resuelve por la vía directa de InnerTube en milisegundos y `yt-dlp` queda como respaldo automático, en lugar de esperar la extracción completa antes de sonar.
+- **Crossfade en streaming sin cortes:** la mezcla ya no depende de que la pista siguiente esté descargada; basta el enlace resuelto, que empieza a cargarse antes para que el reproductor tenga audio listo cuando toque entrar.
+
+### Windows
+
+- La pantalla de acceso ofrece «Iniciar sesión con QR» junto a Google, con el código a la derecha y el resto del acceso a la izquierda. Muestra el avance, permite cancelar y adopta la sesión al aprobar.
+- La precarga de la cola espera a que la canción actual esté sonando, para no competir con ella al arrancar.
+
+### Web
+
+- El acceso por QR entrega la sesión al navegador mediante la misma aprobación desde el teléfono, con el código a la derecha y el login a la izquierda; en pantallas angostas se apila.
+- Página de aprobación para el teléfono, con el código visible y el aviso de que se puede cerrar la pestaña.
+- Ajustes de espacio del reproductor ampliado en móvil e indicador de carga al preparar una canción.
+
+### Android
+
+- La reproducción arranca por la vía rápida de InnerTube sin esperar a Python ni a `yt-dlp`, que siguen como respaldo.
+- Las comprobaciones de vídeo y la precarga de la cola se aplazan hasta que la canción actual está sonando.
+- Versión de aplicación `2.4.13` (`versionCode 31`).
+
 ## 2.4.12 — 5 de diciembre de 2026
 
 ### Android, Windows y Web

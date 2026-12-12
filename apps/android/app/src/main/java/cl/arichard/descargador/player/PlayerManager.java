@@ -894,10 +894,16 @@ public class PlayerManager {
     /** [key] es la clave de la cache; con [video] se pide un MP4 con imagen y sonido en vez de solo audio. */
     private CachedStream resolveToCache(String key, String target, boolean video) throws Exception {
         final long startedAt = System.currentTimeMillis();
-        DescargadorApp app = (DescargadorApp) context;
-        if (!app.awaitReady(20)) throw new IllegalStateException(
-                app.getInitError() == null ? cl.arichard.descargador.util.Tr.t("El reproductor todavía se está preparando") : app.getInitError());
-        JSONObject info = resolveOnlineInfo(target, video);
+        JSONObject info = null;
+        if (!video) {
+            info = resolveFastAudio(target);
+        }
+        if (info == null) {
+            DescargadorApp app = (DescargadorApp) context;
+            if (!app.awaitReady(20)) throw new IllegalStateException(
+                    app.getInitError() == null ? cl.arichard.descargador.util.Tr.t("El reproductor todavía se está preparando") : app.getInitError());
+            info = resolveOnlineInfo(target, video);
+        }
         String stream = info.getString("url");
         Map<String, String> headers = new HashMap<>();
         JSONObject http = info.optJSONObject("http_headers");
@@ -912,6 +918,34 @@ public class PlayerManager {
         synchronized (STREAM_CACHE) { STREAM_CACHE.put(key, resolved); }
         Log.i("MusicBoxPlayer", "Stream resolved in " + (System.currentTimeMillis() - startedAt) + " ms");
         return resolved;
+    }
+
+    /** Vía rápida HTTP directa (~200 ms, sin Python/yt-dlp) para audio de YouTube; devuelve null para usar yt-dlp. */
+    private JSONObject resolveFastAudio(String target) {
+        String videoId = "";
+        try {
+            String v = Uri.parse(target).getQueryParameter("v");
+            if (v != null) videoId = v;
+        } catch (Exception ignored) {}
+        if (videoId.isEmpty() && target != null && target.matches("[A-Za-z0-9_-]{11}")) videoId = target;
+        if (videoId.isEmpty()) return null;
+        final long start = System.currentTimeMillis();
+        JSONObject info = cl.arichard.descargador.util.YoutubeApi.resolveAudioStream(videoId);
+        if (info == null) return null;
+        String stream = info.optString("url", "");
+        if (stream.isEmpty()) return null;
+        final long apiMs = System.currentTimeMillis() - start;
+        long length = probeStream(stream, info.optJSONObject("http_headers"));
+        if (length < 0) {
+            Log.w("MusicBoxTiming", "fast-innertube probe FAILED after " + (System.currentTimeMillis() - start) + "ms");
+            return null;
+        }
+        if (length == 0) length = knownLength(info, stream);
+        if (isImpossiblySmall(length, info.optDouble("duration", 0))) return null;
+        try { if (length > 0) info.put("content_length", length); } catch (Exception ignored) {}
+        Log.i("MusicBoxTiming", "client=fast-innertube api=" + apiMs + "ms probe="
+                + (System.currentTimeMillis() - start - apiMs) + "ms length=" + length);
+        return info;
     }
 
     /** Índice de la canción que sonará después de la actual, o -1 si no hay. */
@@ -966,15 +1000,30 @@ public class PlayerManager {
         });
     }
 
+    private static final String[] STREAM_CLIENTS = {"", "android", "android_vr,android", "ios,web"};
+    private static volatile String preferredAudioClient = "";
+    private static volatile String preferredVideoClient = "";
+
+    /** Orden de clientes de yt-dlp: primero el último que funcionó (por defecto «», el cliente nativo de yt-dlp). */
+    static String[] clientOrder(boolean video, String preferred) {
+        String[] base = STREAM_CLIENTS;
+        String chosen = preferred == null ? "" : preferred;
+        int index = -1;
+        for (int i = 0; i < base.length; i++) if (base[i].equals(chosen)) { index = i; break; }
+        if (index <= 0) return base.clone();
+        String[] ordered = new String[base.length];
+        ordered[0] = chosen;
+        int pos = 1;
+        for (int i = 0; i < base.length; i++) if (i != index) ordered[pos++] = base[i];
+        return ordered;
+    }
+
     private JSONObject resolveOnlineInfo(String target) throws Exception { return resolveOnlineInfo(target, false); }
 
     private JSONObject resolveOnlineInfo(String target, boolean video) throws Exception {
-        // El audio sale rápido con android_vr, pero el MP4 con imagen y sonido que da ese cliente responde 403: para video
-        // se prueban primero los que sí entregan un enlace abierto, en vez de perder medio minuto en clientes que fallan.
-        String[] clients = video
-                ? new String[]{"android", "web,android", "android_vr,android;player_skip=webpage,configs", "ios,web", ""}
-                : new String[]{"android_vr,android;player_skip=webpage,configs", "android_vr,android", "web,android", "ios,web", ""};
-        // "" = clientes por defecto de yt-dlp: a veces son los únicos que entregan el audio real de un video.
+        // "" (cliente por defecto de yt-dlp) va primero: sigue los cambios anti-bot/PO-token de YouTube igual que las
+        // descargas. Los combos con «web,android» y «player_skip=webpage,configs» disparan new_player_ytcfg en yt-dlp.
+        String[] clients = clientOrder(video, video ? preferredVideoClient : preferredAudioClient);
         Exception lastError = null;
         for (String client : clients) {
             final long clientStart = System.currentTimeMillis();
@@ -1002,8 +1051,11 @@ public class PlayerManager {
                 if (!stream.isEmpty()) {
                     // El tamaño ya viene en la respuesta de yt-dlp o en el propio enlace: así se evita una petición
                     // de comprobación (unos 2,7 s en el celular). Si el enlace está roto, el reproductor reintenta.
-                    if (video && info.optString("protocol").startsWith("m3u8")) return info;
-                        long length = knownLength(info, stream);
+                    if (video && info.optString("protocol").startsWith("m3u8")) {
+                        preferredVideoClient = client;
+                        return info;
+                    }
+                    long length = knownLength(info, stream);
                     if (length <= 0) length = probeStream(stream, info.optJSONObject("http_headers"));
                     Log.i("MusicBoxTiming", "client=" + client + " yt-dlp=" + extracted + "ms probe="
                             + (System.currentTimeMillis() - clientStart - extracted) + "ms length=" + length);
@@ -1016,6 +1068,7 @@ public class PlayerManager {
                             continue;
                         }
                         if (length > 0) info.put("content_length", length);
+                        if (video) preferredVideoClient = client; else preferredAudioClient = client;
                         return info;
                     }
                 }
@@ -1122,6 +1175,7 @@ public class PlayerManager {
                 startListening();
                 notifyState();
                 prefetchNextStream();
+                checkVideoAvailability();
                 warmWaveforms();
                 autoplayNeeded(false);
                 recoveryStartPosition = engine.getCurrentPosition();
@@ -1795,6 +1849,9 @@ public class PlayerManager {
         String id = playbackVideoId();
         if (id == null || id.isEmpty() || canShowVideo() || checkingVideoIds.contains(id)
                 || "".equals(VIDEO_COUNTERPARTS.get(id))) return;
+        // Mientras el audio inicial todavía se está resolviendo, no lanzamos otro yt-dlp en paralelo: al terminar
+        // onPrepared vuelve a invocar checkVideoAvailability() sin competir por la CPU.
+        if (online && loading && !videoMode) return;
         if (id.equals(failedVideoId) && android.os.SystemClock.elapsedRealtime() < videoCheckRetryAt) return;
         if (id.equals(failedVideoId)) failedVideoId = "";
         checkingVideoIds.add(id);

@@ -30,12 +30,13 @@ import youtube_streams
 import ytmusic
 import playlist_import
 import artwork
+import auth_link
 from pydantic import BaseModel, Field
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("musicbox.web")
 
-app = FastAPI(title="MusicBox Web API", version="2.4.12")
+app = FastAPI(title="MusicBox Web API", version="2.4.13")
 
 app.add_middleware(
     CORSMiddleware,
@@ -44,6 +45,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(auth_link.router)
 
 # Ruta del archivo de cookies opcional
 COOKIE_PATH = Path(os.environ.get('MUSICBOX_COOKIE_PATH', str(Path(__file__).resolve().parent / 'cookies.txt')))
@@ -155,7 +158,7 @@ async def health():
     return {
         "status": "ok",
         "app": "MusicBox Web",
-        "version": "2.4.12",
+        "version": "2.4.13",
         "build": "release-v2412",
         "has_cookies": COOKIE_PATH.is_file() and COOKIE_PATH.stat().st_size > 0,
         "stream_blocked": provider_blocked(),

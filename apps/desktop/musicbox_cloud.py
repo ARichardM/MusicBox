@@ -136,6 +136,18 @@ class FirebaseDesktopClient:
         self._accept(response)
         return self.user
 
+    def sign_in_with_id_token(self, id_token: str):
+        """Sesión a partir de un permiso de Google concedido en otro dispositivo (inicio de sesión por QR)."""
+        if not id_token:
+            raise RuntimeError("La aprobación no trajo un permiso de Google.")
+        self._ensure_api_config()
+        response = _post_json(
+            "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=" + self.api_key,
+            {"postBody": "id_token=" + id_token + "&providerId=google.com",
+             "requestUri": "http://localhost", "returnIdpCredential": True, "returnSecureToken": True})
+        self._accept(response)
+        return self.user
+
     def restore(self):
         if not self.refresh_token:
             return None

@@ -110,7 +110,7 @@ class AudioPreview(QObject):
 
         def work():
             try:
-                info = youtube_streams.resolve_stream(url, _extract)
+                info = youtube_streams.resolve_fast_audio(url) or youtube_streams.resolve_stream(url, _extract)
                 self._resolved.emit(generation, info.get("url", ""), "")
             except Exception as exc:
                 self._resolved.emit(generation, "", str(exc).splitlines()[-1] if str(exc) else "")

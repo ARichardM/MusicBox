@@ -6,6 +6,10 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
+# Como en la app (CROSSFADE_STREAM_LEAD_MS): la pista online empieza a cargar 4 s antes para
+# que el reproductor tenga audio listo cuando toque la mezcla, sin dejar un hueco.
+STREAM_LEAD_MS = 4000
+
 
 class Crossfade(QObject):
     def __init__(self, bridge):
@@ -43,11 +47,9 @@ class Crossfade(QObject):
     def consider(self, position):
         b = self.bridge
         seconds = b.crossfadeSeconds
-        duration = b._player.duration()
         end = b.crossfade_end_ms()  # donde deja de sonar de verdad (hay pistas con silencio al final)
         if (not seconds or self.outgoing is not None or b.videoMode or not b.playing
-                or b._repeat_mode == 2 or end < seconds * 2000
-                or end - position > seconds * 1000 or position >= end):
+                or b._repeat_mode == 2 or end < seconds * 2000 or position >= end):
             return
         online = b._online_queue_active()
         queue, index = (b._online_queue, b._online_index) if online else (b._queue, b._queue_index)
@@ -58,8 +60,15 @@ class Crossfade(QObject):
             return
         item = queue[target]
         path = item.get('path') or b._prefetched.get(item.get('url', ''), '')
-        if not path or not Path(path).is_file():
+        if path and Path(path).is_file():
+            lead = 0
+        elif b._stream_ready_for(item):
+            lead = STREAM_LEAD_MS  # Online sin archivo local: basta el enlace y se adelanta la carga.
+            path = ""
+        else:
             return  # Let the existing player continue normally when the next audio is not cached.
+        if end - position > seconds * 1000 + lead:
+            return
         b._sample_listening()
         self.outgoing, self.output = b._player, b._audio
         self.volume = b._audio.volume()

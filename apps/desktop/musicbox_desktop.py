@@ -49,6 +49,7 @@ from recommendations import PER_SEED, Recommender, pick_autoplay, playlist_seeds
 import track_identity as identity
 import playlist_sync
 import stream_prefetch
+import musicbox_link
 from version import __version__
 from downloads_controller import DownloadsController
 import playlist_import
@@ -129,6 +130,7 @@ class MusicBoxBridge(QObject):
     _waveReady = Signal(str, object)
     sidebarChanged = Signal()
     authChanged = Signal()
+    linkChanged = Signal()
     discoveryChanged = Signal()
     animatedArtworkReady = Signal(str, str)
 
@@ -185,6 +187,7 @@ class MusicBoxBridge(QObject):
     _autoplayReady = Signal(str, list, int)
     autoplayChanged = Signal()
     _authResult = Signal(object, str)
+    _linkResult = Signal(object, str)
     _remotePlaylists = Signal(object)
     _libraryScanReady = Signal(object)
     _devicesPolled = Signal(object, bool)
@@ -448,6 +451,9 @@ class MusicBoxBridge(QObject):
         self._waveReady.connect(self._apply_wave)
         self._crossfade = Crossfade(self)
         self._authResult.connect(self._apply_auth_result)
+        self._linkResult.connect(self._apply_link_result)
+        self._link_state, self._link_qr, self._link_code, self._link_url, self._link_error = "", "", "", "", ""
+        self._link_busy, self._link_stop, self._link_token, self._link_generation = False, None, "", 0
         self._remotePlaylists.connect(self._apply_remote_playlists)
         self._libraryScanReady.connect(self._apply_library_scan)
         self._sync_base = {}
@@ -884,7 +890,7 @@ class MusicBoxBridge(QObject):
             return
         more = pick_autoplay(tracks, [track.get("id") or self._path_ids.get(track.get("path", ""), "") for track in queue])
         queue.extend(more)
-        if more and hasattr(self, "_prefetch_timer"):
+        if more and hasattr(self, "_prefetch_timer") and not self._stream_resolving:
             self._prefetch_timer.start()
         self._autoplay_error = "" if more else i18n.tr("No se pudieron agregar canciones similares. Toca para reintentar.")
         self.playerChanged.emit()
@@ -1021,6 +1027,8 @@ class MusicBoxBridge(QObject):
                 item = {"id": local_id, "url": url, "kind": ""}
         else:
             url = item.get("url") or ""
+        if self._stream_resolving and not self._video_mode:
+            return
         if url == self._video_check_url:
             return
         self._video_check_url = url
@@ -1066,6 +1074,14 @@ class MusicBoxBridge(QObject):
     @staticmethod
     def _stream_key(url, video):
         return f"{url}#video" if video else url
+
+    def _stream_ready_for(self, item):
+        """Streaming ya resuelto: el reproductor arranca sin esperar la red, lo que permite el crossfade."""
+        url = (item or {}).get("url") or ""
+        if not url or item.get("path"):
+            return False
+        cached = self._stream_cache.get(self._stream_key(url, False))
+        return bool(cached and time.monotonic() - cached[0] < 600)
 
     def _drop_stream_cache(self, url):
         self._stream_cache.pop(url, None)
@@ -3008,6 +3024,112 @@ class MusicBoxBridge(QObject):
                 self._authResult.emit({}, str(exc))
         threading.Thread(target=worker, daemon=True).start()
 
+    # --- Inicio de sesión por QR: el teléfono aprueba y este equipo recibe la sesión ---
+
+    @Property(str, notify=linkChanged)
+    def linkState(self): return self._link_state
+
+    @Property(str, notify=linkChanged)
+    def linkQr(self): return self._link_qr
+
+    @Property(str, notify=linkChanged)
+    def linkCode(self): return self._link_code
+
+    @Property(str, notify=linkChanged)
+    def linkUrl(self): return self._link_url
+
+    @Property(str, notify=linkChanged)
+    def linkError(self): return self._link_error
+
+    def _set_link(self, **values):
+        for key, value in values.items():
+            setattr(self, "_link_" + key, value)
+        self.linkChanged.emit()
+
+    @Slot()
+    def startLinkLogin(self):
+        if self._link_busy:
+            return
+        self._link_busy = True
+        self._link_generation += 1
+        generation = self._link_generation
+        self._link_stop = threading.Event()
+        self._auth_error = ""
+        self.authChanged.emit()
+        self._set_link(state="starting", qr="", code="", url="", error="")
+
+        def worker():
+            try:
+                info = musicbox_link.start()
+            except Exception as exc:
+                message = str(exc).splitlines()[-1] if str(exc) else ""
+                self._linkResult.emit({"state": "error", "message": message}, "")
+                return
+            if generation != self._link_generation:
+                return
+            self._link_token = info.get("poll_token", "")
+            self._linkResult.emit({"state": "waiting", "info": info}, "")
+            result = musicbox_link.wait(info.get("code", ""), self._link_token, stop=self._link_stop)
+            self._linkResult.emit(result, "")
+
+        threading.Thread(target=worker, daemon=True, name="musicbox-link").start()
+
+    @Slot()
+    def cancelLinkLogin(self):
+        self._link_generation += 1
+        if self._link_stop is not None:
+            self._link_stop.set()
+        code, token = self._link_code, self._link_token
+        self._link_busy = False
+        self._set_link(state="", qr="", code="", url="", error="")
+        if code and token:
+            threading.Thread(target=musicbox_link.cancel, args=(code, token), daemon=True).start()
+
+    @Slot(object, str)
+    def _apply_link_result(self, result, error):
+        state = (result or {}).get("state", "")
+        if state == "waiting":
+            info = result.get("info") or {}
+            self._set_link(state="waiting", qr=info.get("qr", ""), code=info.get("code", ""),
+                           url=info.get("link", ""), error="")
+            return
+        if state == "approved":
+            self._finish_link_login((result or {}).get("session") or {})
+            return
+        self._link_busy = False
+        if self._link_stop is not None:
+            self._link_stop.set()
+        if state in ("done", "cancelled"):
+            self._set_link(state="", qr="", code="", url="", error="")
+        elif state == "expired":
+            self._set_link(state="expired", qr="", code="", url="",
+                           error=i18n.tr("El código caducó. Genera uno nuevo."))
+        else:
+            self._set_link(state="error", error=(result or {}).get("message") or error
+                           or i18n.tr("No se pudo iniciar sesión con el teléfono."))
+
+    def _finish_link_login(self, session):
+        token = session.get("google_id_token", "")
+        if not token:
+            self._link_busy = False
+            self._set_link(state="error", error=i18n.tr("La aprobación llegó incompleta."))
+            return
+        self._set_link(state="approved")
+
+        def worker():
+            try:
+                user = self._cloud.sign_in_with_id_token(token)
+                if not user:
+                    raise RuntimeError(i18n.tr("El inicio de sesión no es válido."))
+                state = self._cloud.load_state()
+                self._authResult.emit({"user": user, "state": state, "fresh": True,
+                                       "refresh": self._cloud.refresh_token}, "")
+                self._linkResult.emit({"state": "done"}, "")
+            except Exception as exc:
+                self._linkResult.emit({"state": "error", "message": str(exc)}, "")
+
+        threading.Thread(target=worker, daemon=True, name="musicbox-link-session").start()
+
     def _signed_in_at(self):
         value = int(self._settings.value("signedInAt", 0) or 0)
         if not value:
@@ -4626,7 +4748,7 @@ class MusicBoxBridge(QObject):
         def work():
             source = ""
             try:
-                source = youtube_streams.download_to_cache(url, ROOT / "datos" / "cache_streams", self._download_audio)
+                source = youtube_streams.download_to_cache(url, STREAM_CACHE_DIR, self._download_audio)
             except Exception as exc:
                 source = str(exc).splitlines()[-1] if str(exc) else ""
             self._streamReady.emit(track, source)
@@ -4670,6 +4792,8 @@ class MusicBoxBridge(QObject):
 
     @Slot()
     def _prefetch_upcoming(self):
+        if self._stream_resolving:
+            return
         for url in self._prefetch_targets():
             path = self._prefetched.get(url)
             if path and Path(path).is_file():
@@ -4679,6 +4803,15 @@ class MusicBoxBridge(QObject):
                 threading.Thread(target=self._prefetch_worker, args=(url,), daemon=True).start()
 
     def _prefetch_worker(self, url):
+        """Deja el enlace resuelto al instante y, aparte, intenta la copia local para atascos."""
+        try:
+            info = youtube_streams.resolve_fast_audio(url)
+        except Exception:
+            info = None
+        if info and info.get("url"):
+            self._stream_cache[self._stream_key(url, False)] = (time.monotonic(), info["url"], {
+                "title": info.get("title") or "", "artist": info.get("uploader") or "", "album": "Streaming"})
+        path = ""
         try:
             path = youtube_streams.download_to_cache(url, STREAM_CACHE_DIR, self._download_audio)
         except Exception:

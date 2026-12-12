@@ -32,7 +32,7 @@ class StreamFallbackTests(unittest.TestCase):
         calls = []
 
         def extractor(options, url):
-            client = options["extractor_args"]["youtube"]["player_client"][0]
+            client = options.get("extractor_args", {}).get("youtube", {}).get("player_client", ["default"])[0]
             calls.append(client)
             return {"url": "https://good" if client == "web" else "https://bad", "http_headers": {}}
 
@@ -42,7 +42,7 @@ class StreamFallbackTests(unittest.TestCase):
             return FakeResponse()
 
         youtube_streams.resolve_stream("u", extractor, opener)
-        self.assertEqual(["android", "web"], calls, "La primera vez se recorre el orden normal")
+        self.assertEqual(["default", "android", "web"], calls, "La primera vez se recorre el orden normal")
         calls.clear()
         youtube_streams.resolve_stream("u", extractor, opener)
         self.assertEqual(["web"], calls, "La segunda vez empieza por el cliente que funcionó, sin repetir el que falla")
@@ -83,7 +83,7 @@ class StreamFallbackTests(unittest.TestCase):
     def test_download_is_the_last_resort_when_every_client_fails(self):
         attempts = []
         def broken(options, url):
-            attempts.append(options["extractor_args"]["youtube"]["player_client"])
+            attempts.append(options.get("extractor_args", {}).get("youtube", {}).get("player_client", ["default"]))
             raise RuntimeError("sin enlace")
         with tempfile.TemporaryDirectory() as folder:
             def download(options, url):

@@ -125,16 +125,44 @@ const server=http.createServer(async(req,res)=>{
       holdTrack03=true;
       await page.evaluate(song=>{playTrack(song);},songs[3]);
       await page.waitForFunction(()=>document.body.classList.contains('playback-loading'),null,{timeout:6000});
+      await page.waitForFunction(()=>getComputedStyle(document.getElementById('play-pause-icon')).opacity==='0');
       const loading=await page.evaluate(()=>{
-        const button=document.getElementById('play-pause-btn'),ring=getComputedStyle(button,'::after');
+        const button=document.getElementById('play-pause-btn');
+        const mobileRing=button.querySelector('.mobile-play-loading-ring');
+        const mobile=getComputedStyle(mobileRing).display!=='none';
+        const ring=mobile?getComputedStyle(mobileRing):getComputedStyle(button,'::after');
         const wrap=document.querySelector('.row-item.playing .row-cover-wrap'),rowRing=wrap&&getComputedStyle(wrap,'::before');
-        return {iconOpacity:getComputedStyle(document.getElementById('play-pause-icon')).opacity,ringAnimation:ring.animationName,ringWidth:parseFloat(ring.width),ringBorder:ring.borderTopWidth,rowRingAnimation:rowRing?.animationName||null};
+        return {mobile,ringAnimation:ring.animationName,width:parseFloat(ring.width),height:parseFloat(ring.height),border:parseFloat(ring.borderTopWidth),rowRingAnimation:rowRing?.animationName||null};
       });
-      assert.equal(loading.iconOpacity,'0','El icono de reproducir se oculta mientras carga: '+JSON.stringify(loading));
-      assert(loading.ringAnimation==='playback-spin'&&loading.ringWidth>=14&&parseFloat(loading.ringBorder)>=3,'El spinner del botón es claramente visible: '+JSON.stringify(loading));
+      if(loading.mobile){
+        assert.deepEqual([loading.width,loading.height],[24,24]);
+        await page.evaluate(()=>{document.body.classList.add('player-expanded');});
+        await page.waitForFunction(()=>document.body.classList.contains('player-expanded'));
+        const expanded=await page.evaluate(()=>{
+          const {width,height}=getComputedStyle(document.querySelector('.mobile-play-loading-ring'));
+          const titleBottom=document.querySelector('.now-playing-info').getBoundingClientRect().bottom;
+          const controlsTop=document.querySelector('.player-center').getBoundingClientRect().top;
+          const rightBottom=document.querySelector('.player-right').getBoundingClientRect().bottom;
+          const titleAlign=getComputedStyle(document.querySelector('.now-playing-title')).textAlign;
+          const portrait=matchMedia('(max-width:680px)').matches;
+          return {width,height,titleBottom,controlsTop,rightBottom,innerHeight:window.innerHeight,titleAlign,portrait};
+        });
+        await page.evaluate(()=>{document.body.classList.remove('player-expanded');});
+        await page.waitForFunction(()=>!document.body.classList.contains('player-expanded'));
+        assert.deepEqual([expanded.width,expanded.height],['38px','38px']);
+        if(expanded.portrait){
+          assert(expanded.titleBottom<=expanded.controlsTop,'El título queda por encima de los controles');
+          assert(expanded.rightBottom<=expanded.innerHeight+2,'Los controles inferiores caben en pantalla');
+          assert.equal(expanded.titleAlign,'center','El título queda centrado como en Android');
+        }
+      }else{
+        assert(loading.ringAnimation==='playback-spin'&&loading.width>=14&&loading.border>=3,'El spinner del botón es claramente visible: '+JSON.stringify(loading));
+      }
       assert.equal(loading.rowRingAnimation,'playback-spin','La fila de la canción que carga muestra su spinner: '+JSON.stringify(loading));
       // Gira de verdad (no basta con que tenga nombre de animación): se compara su rotación en dos instantes, también con «reducir animaciones».
-      const spinTransform=()=>page.evaluate(()=>getComputedStyle(document.getElementById('play-pause-btn'),'::after').transform);
+      const spinTransform=()=>page.evaluate(mobile=>mobile
+        ?getComputedStyle(document.querySelector('.mobile-play-loading-arc')).transform
+        :getComputedStyle(document.getElementById('play-pause-btn'),'::after').transform,loading.mobile);
       for(const reducedMotion of ['no-preference','reduce']){
         await page.emulateMedia({reducedMotion});
         const first=await spinTransform();await page.waitForTimeout(420);const second=await spinTransform();
