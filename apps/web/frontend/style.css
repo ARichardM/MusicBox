@@ -1395,12 +1395,42 @@ html, body {
   transform: scale(0.9);
 }
 
-.control-btn.active {
+/* Los toggles activos se pintan con el color de acento, como en la app Android:
+   el icono toma el acento y sube la opacidad, sin fondo ni halo. */
+.control-btn {
+  position: relative;
+}
+
+#shuffle-btn { --control-icon: url("icons/shuffle.svg"); }
+#repeat-btn { --control-icon: url("icons/repeat.svg"); }
+#lyrics-toggle-btn { --control-icon: url("icons/lyrics.svg"); }
+#queue-toggle-btn { --control-icon: url("icons/queue.svg"); }
+#repeat-btn.repeat-one { --control-icon: url("icons/repeat_one.svg"); }
+
+#shuffle-btn.active,
+#repeat-btn.active,
+#lyrics-toggle-btn.active,
+#queue-toggle-btn.active {
   opacity: 1;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
-              0 0 10px var(--accent-glow);
+}
+
+#shuffle-btn.active img,
+#repeat-btn.active img,
+#lyrics-toggle-btn.active img,
+#queue-toggle-btn.active img {
+  opacity: 0;
+}
+
+#shuffle-btn.active::after,
+#repeat-btn.active::after,
+#lyrics-toggle-btn.active::after,
+#queue-toggle-btn.active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  -webkit-mask: var(--control-icon) center / contain no-repeat;
+  mask: var(--control-icon) center / contain no-repeat;
 }
 
 .play-pause-btn {

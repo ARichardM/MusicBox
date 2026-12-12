@@ -1,5 +1,15 @@
 # Historial de versiones
 
+## 2.4.16 — 12 de diciembre de 2026
+
+### Web
+
+- **Botones activos como en la app:** aleatorio, repetición, letras y cola se pintan con el color de acento en el propio icono, sin fondo ni halo. La repetición de una sola canción usa su icono correspondiente.
+
+### Android, Windows y Web
+
+- Versión de aplicación `2.4.16` (`versionCode 34`).
+
 ## 2.4.15 — 12 de diciembre de 2026
 
 ### Android, Windows y Web

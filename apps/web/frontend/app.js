@@ -3106,6 +3106,7 @@ function setupUIListeners() {
       document.getElementById("repeat-icon").src = "icons/repeat.svg";
       showToast("Repetición desactivada");
     }
+    repeatBtn.classList.toggle("repeat-one", state.repeatMode === "one");
     window.MusicBoxConnect?.schedulePublish(180);
   });
   window.MusicBoxConnect?.bindUI();

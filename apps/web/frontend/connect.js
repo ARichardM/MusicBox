@@ -499,6 +499,7 @@
           const btn = document.getElementById('repeat-btn');
           const icon = document.getElementById('repeat-icon');
           if (btn) btn.classList.toggle('active', state.repeatMode !== 'off');
+          if (btn) btn.classList.toggle('repeat-one', state.repeatMode === 'one');
           if (icon) icon.src = state.repeatMode === 'one' ? 'icons/repeat_one.svg' : 'icons/repeat.svg';
         }
       } else if ((action === 'play_track' || action === 'transfer_here') && cmd.track) {

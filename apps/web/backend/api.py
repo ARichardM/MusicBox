@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("musicbox.web")
 
-app = FastAPI(title="MusicBox Web API", version="2.4.15")
+app = FastAPI(title="MusicBox Web API", version="2.4.16")
 
 app.add_middleware(
     CORSMiddleware,
@@ -158,8 +158,8 @@ async def health():
     return {
         "status": "ok",
         "app": "MusicBox Web",
-        "version": "2.4.15",
-        "build": "release-v2415",
+        "version": "2.4.16",
+        "build": "release-v2416",
         "has_cookies": COOKIE_PATH.is_file() and COOKIE_PATH.stat().st_size > 0,
         "stream_blocked": provider_blocked(),
         "downloads_enabled": web_downloads_enabled(),
