@@ -331,7 +331,7 @@ ApplicationWindow {
    Shimmer{anchors.fill:parent;cornerRadius:12;visible:alImg.status!==Image.Ready}}
   Column{x:12;y:154;width:132;spacing:2;Label{width:parent.width;text:album.title||"";color:w.fg;font.bold:true;font.pixelSize:12;elide:Text.ElideRight}Label{width:parent.width;text:(album.year||"")+(album.year&&album.kind==="single"?" · ":"")+(album.kind==="single"?qsTr("Sencillo"):"");color:w.muted;font.pixelSize:11;elide:Text.ElideRight}}
   MouseArea{id:alMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:musicbox.openAlbum(album.browse_id||"")}}
- readonly property bool sideLayout: width >= 1180
+ readonly property bool sideLayout: width >= 1200
  ColumnLayout{id:applicationContent;anchors.fill:parent;anchors.rightMargin:w.sideLayout?360:0;spacing:0
   Behavior on anchors.rightMargin{NumberAnimation{duration:320;easing.type:Easing.OutCubic}}
  RowLayout{Layout.fillWidth:true;Layout.fillHeight:true;spacing:0
