@@ -12,7 +12,7 @@ import uuid
 from PySide6.QtCore import QObject, QTimer, Signal
 
 HEARTBEAT_INTERVAL_MS = 20_000
-DEVICE_ONLINE_WINDOW_MS = 65_000
+DEVICE_ONLINE_WINDOW_MS = 120_000
 COMMAND_MAX_AGE_MS = 35_000
 OPTIMISTIC_TTL_MS = 2_400
 MAX_SHARED_QUEUE = 25
@@ -313,8 +313,8 @@ class ConnectController(QObject):
             return 1500
         local = self._local_state_fn()
         if local.get("playing") or self.other_online_count() > 0:
-            return 2200
-        return 4500
+            return 2000
+        return 2500
 
     def _poll_now(self):
         if not self._active or self._polling:

@@ -69,7 +69,7 @@ test('MusicBox Connect parses online devices, interpolates position and validate
       name: 'Old PC',
       platform: 'Windows',
       online: true,
-      heartbeatAt: now - 100000,
+      heartbeatAt: now - 200000,
     }),
     'cmd_web-1': JSON.stringify({
       cmdId: 'cmd-77',
@@ -90,6 +90,17 @@ test('MusicBox Connect parses online devices, interpolates position and validate
   assert.equal(Connect.shouldExecuteCommand(parsed.command, 'web-1', '', now), true);
   assert.equal(Connect.shouldExecuteCommand(parsed.command, 'web-1', 'cmd-77', now), false);
   assert.equal(Connect.shouldExecuteCommand(parsed.command, 'win-1', '', now), false);
+});
+
+test('MusicBox Connect keeps a device listed while it is only resting', () => {
+  const now = 1796432100000;
+  const withHeartbeat = (heartbeatAt) => ({
+    'dev_web-1': JSON.stringify({ id: 'web-1', name: 'Chrome', platform: 'Web', online: true, heartbeatAt }),
+  });
+  assert.equal(Connect.parseConnectDocument(withHeartbeat(now - 90000), 'android-1', now).devices.length, 1,
+    'Un equipo en reposo sigue conectado');
+  assert.equal(Connect.parseConnectDocument(withHeartbeat(now - 150000), 'android-1', now).devices.length, 0,
+    'Sin latido durante dos minutos y medio, ya no está');
 });
 
 test('Web frontend HTML, SW and i18n wire MusicBox Connect cleanly', () => {

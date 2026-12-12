@@ -64,7 +64,7 @@ public class DeviceConnectManagerTest {
                 .put("name", "Old Phone")
                 .put("platform", "Android")
                 .put("online", true)
-                .put("heartbeatAt", now - 120_000);
+                .put("heartbeatAt", now - 200_000);
         JSONObject offline = new JSONObject()
                 .put("id", "off-pc")
                 .put("name", "Closed PC")
@@ -97,6 +97,28 @@ public class DeviceConnectManagerTest {
         assertEquals(43_000, snap.onlineDevices.get(0).estimatedPositionMs(now));
         assertNotNull(snap.pendingCommand);
         assertEquals("pause", snap.pendingCommand.action);
+    }
+
+    @Test public void a_device_that_missed_a_half_minute_of_heartbeats_stays_listed() throws Exception {
+        long now = 1_796_432_100_000L;
+        Map<String, Object> fields = new HashMap<>();
+        fields.put("dev_web-1", new JSONObject()
+                .put("id", "web-1")
+                .put("name", "Chrome")
+                .put("platform", "Web")
+                .put("online", true)
+                .put("heartbeatAt", now - 90_000).toString());
+        assertEquals("Un equipo en reposo sigue conectado", 1,
+                DeviceConnectManager.parseConnectDocument(fields, "android-1", now).onlineDevices.size());
+
+        fields.put("dev_web-1", new JSONObject()
+                .put("id", "web-1")
+                .put("name", "Chrome")
+                .put("platform", "Web")
+                .put("online", true)
+                .put("heartbeatAt", now - 150_000).toString());
+        assertEquals("Sin latido durante dos minutos y medio, ya no está", 0,
+                DeviceConnectManager.parseConnectDocument(fields, "android-1", now).onlineDevices.size());
     }
 
     @Test public void validatesCommandsAgainstDuplicatesSelfAndStaleTimestamps() {

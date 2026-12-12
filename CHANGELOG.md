@@ -1,5 +1,25 @@
 # Historial de versiones
 
+## 2.4.15 — 12 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **Connect en tiempo real:** un equipo en pausa o en segundo plano ya no desaparece de la lista; antes dejaba de avisar a los demás. La ventana de presencia pasa a dos minutos y cada equipo se marca como desconectado al cerrarse.
+- **Botones activos en la Web:** aleatorio y repetición se marcan con el color de acento, como en el teléfono, en lugar de un aviso suelto.
+
+### Android
+
+- El aviso de presencia sigue aunque la app esté en segundo plano o la música en pausa; en reposo lo hace menos seguido para no gastar batería.
+- La escucha del documento compartido ya no se suelta al pasar a segundo plano.
+
+### Windows
+
+- La consulta de Connect se refresca cada dos segundos, también con todo en reposo.
+
+### Android, Windows y Web
+
+- Versión de aplicación `2.4.15` (`versionCode 33`).
+
 ## 2.4.14 — 12 de diciembre de 2026
 
 ### Android

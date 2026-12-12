@@ -34,7 +34,8 @@ import java.util.UUID;
 public final class DeviceConnectManager {
     private static final String TAG = "MusicBoxConnect";
     public static final long HEARTBEAT_INTERVAL_MS = 20_000L;
-    public static final long DEVICE_ONLINE_WINDOW_MS = 65_000L;
+    public static final long DEVICE_ONLINE_WINDOW_MS = 120_000L;
+    private static final long IDLE_HEARTBEAT_INTERVAL_MS = 45_000L;
     public static final long COMMAND_MAX_AGE_MS = 35_000L;
     private static final long OPTIMISTIC_TTL_MS = 2_400L;
     private static final int MAX_SHARED_QUEUE = 25;
@@ -431,10 +432,8 @@ public final class DeviceConnectManager {
     private final Runnable heartbeatRunnable = new Runnable() {
         @Override public void run() {
             if (!started) return;
-            if (foreground || PlayerManager.getInstance().isPlaying()) {
-                publishLocalState(true, false);
-                handler.postDelayed(this, HEARTBEAT_INTERVAL_MS);
-            }
+            publishLocalState(true, false);
+            handler.postDelayed(this, heartbeatInterval());
         }
     };
     private final Runnable remoteProgressTicker = new Runnable() {
@@ -516,11 +515,9 @@ public final class DeviceConnectManager {
         handler.post(() -> {
             if (!started) return;
             ensureListenerState();
-            if (fg) {
-                publishLocalState(true, false);
-                handler.removeCallbacks(heartbeatRunnable);
-                handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS);
-            }
+            publishLocalState(true, false);
+            handler.removeCallbacks(heartbeatRunnable);
+            handler.postDelayed(heartbeatRunnable, heartbeatInterval());
         });
     }
 
@@ -545,21 +542,22 @@ public final class DeviceConnectManager {
         notifyChanged();
     }
 
+
+    /** En reposo late menos seguido, pero nunca deja de hacerlo: si no, el equipo desaparece. */
+    private long heartbeatInterval() {
+        return foreground || PlayerManager.getInstance().isPlaying()
+                ? HEARTBEAT_INTERVAL_MS : IDLE_HEARTBEAT_INTERVAL_MS;
+    }
+
     private void ensureListenerState() {
         if (!started || connectDoc == null) return;
-        boolean shouldWatch = foreground || PlayerManager.getInstance().isPlaying();
-        if (shouldWatch && registration == null) {
-            final DocumentReference watched = connectDoc;
-            registration = watched.addSnapshotListener((snapshot, error) -> {
-                if (error != null || snapshot == null || !watched.equals(connectDoc)) return;
-                Map<String, Object> data = snapshot.exists() ? snapshot.getData() : Collections.emptyMap();
-                handleSnapshot(data);
-            });
-        } else if (!shouldWatch && registration != null) {
-            registration.remove();
-            registration = null;
-            handler.removeCallbacks(heartbeatRunnable);
-        }
+        if (registration != null) return;
+        final DocumentReference watched = connectDoc;
+        registration = watched.addSnapshotListener((snapshot, error) -> {
+            if (error != null || snapshot == null || !watched.equals(connectDoc)) return;
+            Map<String, Object> data = snapshot.exists() ? snapshot.getData() : Collections.emptyMap();
+            handleSnapshot(data);
+        });
     }
 
     private void handleSnapshot(Map<String, Object> fields) {

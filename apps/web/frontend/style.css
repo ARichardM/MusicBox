@@ -1397,7 +1397,10 @@ html, body {
 
 .control-btn.active {
   opacity: 1;
-  filter: drop-shadow(0 0 6px var(--accent-glow));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
+              0 0 10px var(--accent-glow);
 }
 
 .play-pause-btn {

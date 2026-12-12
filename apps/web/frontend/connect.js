@@ -3,7 +3,8 @@
   'use strict';
 
   const HEARTBEAT_INTERVAL_MS = 20000;
-  const DEVICE_ONLINE_WINDOW_MS = 65000;
+  // Ventana generosa: un navegador en segundo plano o un móvil en reposo pueden retrasar el latido.
+  const DEVICE_ONLINE_WINDOW_MS = 120000;
   const COMMAND_MAX_AGE_MS = 35000;
   const OPTIMISTIC_TTL_MS = 2400;
   const MAX_SHARED_QUEUE = 25;
@@ -234,15 +235,21 @@
         this._handleSnapshot(snap.exists ? snap.data() : {});
       }, () => {});
       this.publishLocalState(true, false);
-      this._hbTimer = setInterval(() => {
-        if (!document.hidden || (typeof state !== 'undefined' && state.isPlaying)) {
-          this.publishLocalState(true, false);
-        }
-      }, HEARTBEAT_INTERVAL_MS);
+      // Late siempre, aunque la pestaña esté oculta o la música en pausa: si deja de latir, el equipo
+      // desaparece de los demás y parece que no está conectado.
+      this._hbTimer = setInterval(() => this.publishLocalState(true, false), HEARTBEAT_INTERVAL_MS);
+      this._onVisible = () => { if (!document.hidden) this.publishLocalState(true, false); };
+      this._onHide = (event) => { if (!event || !event.persisted) this._publishOffline(); };
+      document.addEventListener('visibilitychange', this._onVisible);
+      window.addEventListener('pagehide', this._onHide);
     },
 
     stop(markOffline = true) {
       clearInterval(this._hbTimer); this._hbTimer = null;
+      if (this._onVisible) document.removeEventListener('visibilitychange', this._onVisible);
+      if (this._onHide) window.removeEventListener('pagehide', this._onHide);
+      this._onVisible = null;
+      this._onHide = null;
       clearTimeout(this._pubTimer); this._pubTimer = null;
       clearInterval(this._tickTimer); this._tickTimer = null;
       if (markOffline && this._docRef) this._publishOffline();

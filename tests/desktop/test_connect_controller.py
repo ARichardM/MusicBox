@@ -58,7 +58,7 @@ class ConnectControllerTests(unittest.TestCase):
             "name": "Old Browser",
             "platform": "web",
             "online": True,
-            "heartbeatAt": now_ms - 90_000,
+            "heartbeatAt": now_ms - 200_000,
         }
         cmd = {
             "cmdId": "cmd-99",
@@ -83,6 +83,19 @@ class ConnectControllerTests(unittest.TestCase):
         self.assertTrue(cc.should_execute_command(parsed["command"], "win-1", "", now_ms))
         self.assertFalse(cc.should_execute_command(parsed["command"], "win-1", "cmd-99", now_ms))
         self.assertFalse(cc.should_execute_command(parsed["command"], "phone-1", "", now_ms))
+
+    def test_a_device_that_paused_keeps_being_listed_for_a_while(self):
+        now_ms = int(time.time() * 1000)
+
+        def fields(milliseconds_ago):
+            return {"dev_web-1": json.dumps({
+                "id": "web-1", "name": "Chrome", "platform": "web",
+                "online": True, "heartbeatAt": now_ms - milliseconds_ago})}
+
+        self.assertEqual(1, len(cc.parse_connect_document(fields(90_000), "win-1", now_ms)["devices"]),
+                         "Un equipo en reposo sigue conectado")
+        self.assertEqual(0, len(cc.parse_connect_document(fields(150_000), "win-1", now_ms)["devices"]),
+                         "Sin latido durante dos minutos y medio, ya no está")
 
     def test_controller_auto_attaches_controls_remote_and_transfers(self):
         app = QApplication.instance() or QApplication([])
