@@ -211,6 +211,7 @@ EN = {
     "CSV guardado. Impórtalo con Soundiiz o TuneMyMusic.": "CSV saved. Import it with Soundiiz or TuneMyMusic.",
     "Continuar con Google": "Continue with Google",
     "Canciones similares": "Similar songs",
+    "A continuación": "Up next",
     "Basadas en «%1»": "Based on «%1»",
     "Agregar a la cola": "Add to queue",
     "No se pudo cargar. Revisa tu conexión.": "Could not load. Check your connection.",
