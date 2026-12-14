@@ -14,7 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 import animated_artwork
 from crossfade import Crossfade
 import waveform
@@ -130,6 +130,8 @@ class MusicBoxBridge(QObject):
     connectChanged = Signal()
     _waveReady = Signal(str, object)
     sidebarChanged = Signal()
+    sidebarPlaylistsChanged = Signal()
+    sidePlayerWidthChanged = Signal()
     authChanged = Signal()
     linkChanged = Signal()
     discoveryChanged = Signal()
@@ -252,6 +254,13 @@ class MusicBoxBridge(QObject):
         saved_accent = self._settings.value("accentColor", "blue", str)
         self._accent_color = saved_accent if saved_accent in ("blue", "orange") else "blue"
         self._sidebar_expanded = self._settings.value("sidebarExpanded", True, bool)
+        try:
+            saved_side_w = int(self._settings.value("sidePlayerWidth", 0) or 0)
+        except (TypeError, ValueError):
+            saved_side_w = 0
+        self._side_player_width = saved_side_w if 320 <= saved_side_w <= 560 else 0
+        self.playlistsChanged.connect(self.sidebarPlaylistsChanged.emit)
+        self.discoveryChanged.connect(self.sidebarPlaylistsChanged.emit)
         self._search_generation = 0
         self._pending_search_query = ""
         self._search_timer = QTimer(self)
@@ -352,6 +361,7 @@ class MusicBoxBridge(QObject):
         self._alternatives = AlternativesController(self, parent=self)
         self._related = RelatedController(self, parent=self)
         self._lyrics = LyricsController(self, parent=self)
+        self._connect.progressTick.connect(self._lyrics._sync_position)
         self._auto_download_playlists = set(self._settings.value("autoDownloadPlaylists", [], list) or [])
         try:
             self._playlist_descriptions = json.loads(self._settings.value("playlistDescriptions", "{}", str) or "{}")
@@ -456,6 +466,13 @@ class MusicBoxBridge(QObject):
         self._linkResult.connect(self._apply_link_result)
         self._link_state, self._link_qr, self._link_code, self._link_url, self._link_error = "", "", "", "", ""
         self._link_busy, self._link_stop, self._link_token, self._link_generation = False, None, "", 0
+        self._link_remaining = 0
+        self._link_expires_at = 0.0
+        self._link_started_at = 0.0
+        self._link_auto_retries = 0
+        self._link_countdown = QTimer(self)
+        self._link_countdown.setInterval(1000)
+        self._link_countdown.timeout.connect(self._tick_link_countdown)
         self._remotePlaylists.connect(self._apply_remote_playlists)
         self._libraryScanReady.connect(self._apply_library_scan)
         self._sync_base = {}
@@ -824,10 +841,16 @@ class MusicBoxBridge(QObject):
 
     @Property(bool, notify=autoplayChanged)
     def autoplay(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_autoplay()
         return self._settings.value("autoplay", True, bool)
 
     @Slot(bool)
     def setAutoplay(self, enabled):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.set_remote_autoplay(bool(enabled))
+            self.autoplayChanged.emit()
+            return
         self._settings.setValue("autoplay", bool(enabled))
         self._preference_changed("autoplay")
         if not enabled:
@@ -835,6 +858,8 @@ class MusicBoxBridge(QObject):
             self._online_waiting = False
         self.autoplayChanged.emit()
         self.playerChanged.emit()
+        if getattr(self, "_connect", None):
+            self._connect.schedule_publish(200)
         if enabled and self._current:
             self._maybe_autoplay(self._current)
 
@@ -1552,6 +1577,39 @@ class MusicBoxBridge(QObject):
     def pinnedPlaylists(self):
         return [row for row in self.visiblePlaylists if row["pinned"]]
 
+    @Property("QVariantList", notify=sidebarPlaylistsChanged)
+    def sidebarPlaylists(self):
+        rows = list(self.visiblePlaylists)
+        ms_by_name = {
+            row.get("title", ""): int(row.get("ms", 0) or 0)
+            for row in self._clicks_stats.listening_rows(playlists=True)
+        }
+        return sorted(
+            rows,
+            key=lambda r: (
+                -(int(r.get("clicks", 0) or 0)),
+                -ms_by_name.get(r.get("name", ""), 0),
+                -(int(r.get("count", 0) or 0)),
+            ),
+        )
+
+    @Property(int, notify=sidePlayerWidthChanged)
+    def sidePlayerWidth(self):
+        return self._side_player_width
+
+    @Slot(int)
+    def setSidePlayerWidth(self, width):
+        try:
+            val = int(width)
+        except (TypeError, ValueError):
+            val = 0
+        next_val = 0 if val <= 0 else max(320, min(560, val))
+        if next_val == self._side_player_width:
+            return
+        self._side_player_width = next_val
+        self._settings.setValue("sidePlayerWidth", next_val)
+        self.sidePlayerWidthChanged.emit()
+
     @Slot(str, bool)
     def setPlaylistPinned(self, name, pinned):
         if name not in self._playlists: return
@@ -1767,10 +1825,48 @@ class MusicBoxBridge(QObject):
         return self._crossfade.held or self._current
 
     @Property("QVariantList", notify=playerChanged)
-    def queue(self): return self._online_queue if self._online_queue_active() else self._queue
+    def queue(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_queue()
+        return self._online_queue if self._online_queue_active() else self._queue
 
     @Property(int, notify=playerChanged)
-    def queueIndex(self): return self._online_index if self._online_queue_active() else self._queue_index
+    def queueIndex(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self._connect.remote_queue_index()
+        return self._online_index if self._online_queue_active() else self._queue_index
+
+    @Property("QVariantList", notify=playerChanged)
+    def sideUpcoming(self):
+        q = self.queue or []
+        if not q:
+            return []
+        idx = self.queueIndex
+        cur_idx = idx if 0 <= idx < len(q) else -1
+        rep = self.repeatMode
+        limit = 30
+        entries = []
+        if rep == 2:
+            if cur_idx >= 0:
+                entries.append({**q[cur_idx], "queueIndex": cur_idx, "repeating": True})
+            for i in range(cur_idx + 1, len(q)):
+                if len(entries) >= limit:
+                    break
+                entries.append({**q[i], "queueIndex": i, "repeating": False})
+            return entries
+        for i in range(cur_idx + 1, len(q)):
+            if len(entries) >= limit:
+                break
+            entries.append({**q[i], "queueIndex": i, "repeating": False})
+        if rep == 1 and len(entries) < limit:
+            wrap_end = cur_idx if cur_idx >= 0 else 0
+            for i in range(0, wrap_end):
+                if len(entries) >= limit:
+                    break
+                entries.append({**q[i], "queueIndex": i, "repeating": False})
+            if not entries and cur_idx >= 0:
+                entries.append({**q[cur_idx], "queueIndex": cur_idx, "repeating": True})
+        return entries
 
     @Property(int, notify=playerChanged)
     def repeatMode(self):
@@ -1830,7 +1926,10 @@ class MusicBoxBridge(QObject):
 
     def _on_connect_changed(self):
         self.connectChanged.emit()
+        self.autoplayChanged.emit()
         self.playerChanged.emit()
+        if getattr(self, "_lyrics", None):
+            self._lyrics._sync_position()
 
     @Property("QVariantList", notify=connectChanged)
     def connectDevices(self):
@@ -1868,25 +1967,59 @@ class MusicBoxBridge(QObject):
         if getattr(self, "_connect", None):
             self._connect.select_device(device_id, self.pausePlayer, self._start_transferred_playback)
 
+    @Slot()
+    def refreshConnect(self):
+        if getattr(self, "_connect", None):
+            self._connect.refresh_now()
+
+    def _connect_track_dict(self, item):
+        if not isinstance(item, dict) or not item:
+            return item
+        vid = self._local_video_id(item)
+        if vid and not item.get("video_id"):
+            enriched = dict(item)
+            enriched["video_id"] = vid
+            return enriched
+        return item
+
     def _connect_local_state(self):
         track_payload = connect_controller.track_to_connect_payload(
-            self._current, fallback_duration_ms=self._player.duration())
+            self._connect_track_dict(self._current), fallback_duration_ms=self._player.duration())
         active_queue = self._online_queue if self._online_queue_active() else self._queue
         active_idx = self._online_index if self._online_queue_active() else self._queue_index
-        start = max(0, active_idx - 3)
+        q_len = len(active_queue or [])
+        cur_idx = active_idx if 0 <= active_idx < q_len else 0
+        start = 0 if q_len <= connect_controller.MAX_SHARED_QUEUE else max(0, cur_idx - 10)
         portable_queue = []
         mapped_idx = 0
-        for i, row in enumerate((active_queue or [])[start:start + connect_controller.MAX_SHARED_QUEUE], start=start):
-            item = connect_controller.track_to_connect_payload(row)
-            if item:
-                if i == active_idx:
-                    mapped_idx = len(portable_queue)
-                portable_queue.append(item)
+        if q_len > 0:
+            indices = []
+            used = set()
+            for i in range(start, q_len):
+                if len(indices) >= connect_controller.MAX_SHARED_QUEUE:
+                    break
+                indices.append(i)
+                used.add(i)
+            if int(self._repeat_mode) == 1 and len(indices) < connect_controller.MAX_SHARED_QUEUE:
+                for i in range(0, q_len):
+                    if len(indices) >= connect_controller.MAX_SHARED_QUEUE:
+                        break
+                    if i not in used:
+                        indices.append(i)
+                        used.add(i)
+            for orig_i in indices:
+                item = connect_controller.track_to_connect_payload(self._connect_track_dict(active_queue[orig_i]))
+                if item:
+                    if orig_i == cur_idx:
+                        mapped_idx = len(portable_queue)
+                    portable_queue.append(item)
         origin_playlist, origin_folder = getattr(self, "_playback_origin", ("", ""))
         if origin_playlist:
             s_type, s_name = "playlist", origin_playlist
         elif origin_folder:
             s_type, s_name = "folder", origin_folder
+        elif getattr(self, "_queue_artist", ""):
+            s_type, s_name = "artist", self._queue_artist
         elif self._online_queue_active():
             s_type, s_name = "search", ""
         else:
@@ -1900,18 +2033,21 @@ class MusicBoxBridge(QObject):
             "muted": bool(self._audio.isMuted()),
             "shuffle": bool(self._shuffle),
             "repeat": int(self._repeat_mode),
+            "autoplay": bool(self._settings.value("autoplay", True, bool)),
             "sourceType": s_type,
             "sourceName": s_name,
             "track": track_payload,
             "queue": portable_queue,
             "queueIndex": mapped_idx,
+            "queueOffset": start,
+            "queueTotal": q_len,
         }
 
     def _resolve_local_track_by_video_id(self, video_id):
         if not video_id:
             return None
         for row in (getattr(self, "_all_library", None) or self._library or []):
-            if row.get("path") and connect_controller.extract_video_id(row) == video_id and Path(row["path"]).is_file():
+            if row.get("path") and (self._local_video_id(row) == video_id or connect_controller.extract_video_id(row) == video_id) and Path(row["path"]).is_file():
                 return dict(row)
         return None
 
@@ -1926,16 +2062,38 @@ class MusicBoxBridge(QObject):
         primary = local_match or converted
         raw_queue = data.get("queue") or [track_data]
         resolved_queue = []
+        seen_vids = set()
         target_index = 0
-        for idx, q_item in enumerate(raw_queue):
+        source_type = str(data.get("sourceType") or "").strip().lower()
+        source_name = str(data.get("sourceName") or "").strip()
+        for q_item in raw_queue:
             q_conv = connect_controller.connect_payload_to_track(q_item)
             if not q_conv:
                 continue
-            q_local = self._resolve_local_track_by_video_id(q_conv.get("video_id"))
+            vid = q_conv.get("video_id") or ""
+            q_local = self._resolve_local_track_by_video_id(vid)
             entry = q_local or q_conv
-            if q_conv.get("video_id") and q_conv.get("video_id") == converted.get("video_id"):
+            if vid and vid == converted.get("video_id"):
                 target_index = len(resolved_queue)
+            if vid:
+                seen_vids.add(vid)
             resolved_queue.append(entry)
+        if source_type == "playlist" and source_name and source_name in getattr(self, "_playlists", {}):
+            pl_tracks = self._resolved_playlist(source_name) if hasattr(self, "_resolved_playlist") else []
+            if len(pl_tracks) > len(resolved_queue):
+                first_vid = connect_controller.extract_video_id(resolved_queue[0]) if resolved_queue else ""
+                second_vid = connect_controller.extract_video_id(resolved_queue[1]) if len(resolved_queue) > 1 else ""
+                vids_pl = [self._local_video_id(r) or connect_controller.extract_video_id(r) for r in pl_tracks]
+                p0 = vids_pl.index(first_vid) if first_vid and first_vid in vids_pl else -1
+                p1 = vids_pl.index(second_vid) if second_vid and second_vid in vids_pl else -1
+                ordered_pl = list(reversed(pl_tracks)) if (p0 >= 0 and p1 >= 0 and p1 < p0) else pl_tracks
+                for row_pl in ordered_pl:
+                    vid_pl = self._local_video_id(row_pl) or connect_controller.extract_video_id(row_pl)
+                    if vid_pl and vid_pl in seen_vids:
+                        continue
+                    if vid_pl:
+                        seen_vids.add(vid_pl)
+                    resolved_queue.append(dict(row_pl))
         if not resolved_queue:
             resolved_queue = [primary]
             target_index = 0
@@ -1944,9 +2102,28 @@ class MusicBoxBridge(QObject):
         self._connect.claim_local_playback()
         self._playback_failures = set()
         self._reset_online_queue()
+        if source_type == "playlist" and source_name:
+            self._playback_origin = (source_name, "")
+            self._queue_artist = ""
+        elif source_type == "folder" and source_name:
+            self._playback_origin = ("", source_name)
+            self._queue_artist = ""
+        elif source_type == "artist" and source_name:
+            self._playback_origin = ("", "")
+            self._queue_artist = source_name
+        else:
+            self._playback_origin = ("", "")
+            self._queue_artist = ""
+        if data.get("shuffle") is not None:
+            want_shuf = bool(data.get("shuffle"))
+            self._shuffle = want_shuf
+            self._settings.setValue("shuffleOn", "true" if want_shuf else "false")
         if primary.get("path"):
             self._queue = resolved_queue
             self._queue_index = target_index
+            if data.get("shuffle") is True and len(self._queue) > 1:
+                self._shuffle_queue(current_index=target_index)
+                primary = self._queue[self._queue_index]
             self._start_local_track(primary)
             if pos_ms > 0:
                 self._pending_seek = pos_ms
@@ -1957,12 +2134,43 @@ class MusicBoxBridge(QObject):
         else:
             self._online_queue = resolved_queue
             self._online_index = target_index
+            if data.get("shuffle") is True and len(self._online_queue) > 1:
+                self._online_original = list(self._online_queue)
+                cur_item = self._online_queue[target_index]
+                rest = self._online_queue[:target_index] + self._online_queue[target_index + 1:]
+                random.shuffle(rest)
+                self._online_queue = [cur_item] + rest
+                self._online_index = 0
             self._play_online(primary)
             if pos_ms > 0:
                 self._pending_seek = pos_ms
             if not want_playing:
                 self._play_when_ready = False
                 self._player.pause()
+        self.playerChanged.emit()
+
+    def _apply_local_shuffle(self, want_shuffle: bool):
+        want = bool(want_shuffle)
+        if want == self._shuffle:
+            return
+        self._shuffle = want
+        self._settings.setValue("shuffleOn", "true" if self._shuffle else "false")
+        if self._online_queue_active():
+            current_id = self._current.get("id")
+            if self._shuffle:
+                self._online_original = list(self._online_queue)
+                current = self._online_queue[self._online_index]
+                rest = self._online_queue[:self._online_index] + self._online_queue[self._online_index + 1:]
+                random.shuffle(rest)
+                self._online_queue = [current] + rest
+            else:
+                by_id = {row.get("id"): row for row in self._online_queue}
+                ordered = [by_id.pop(row.get("id")) for row in self._online_original if row.get("id") in by_id]
+                self._online_queue = ordered + list(by_id.values())
+                self._online_original = []
+            self._online_index = next((i for i, row in enumerate(self._online_queue) if row.get("id") == current_id), 0)
+        elif self._queue:
+            self._shuffle_queue() if self._shuffle else self._restore_queue_order()
         self.playerChanged.emit()
 
     def _execute_connect_command(self, cmd):
@@ -2010,10 +2218,122 @@ class MusicBoxBridge(QObject):
             self.playerChanged.emit()
         elif action == "shuffle":
             self._connect.claim_local_playback()
-            self.toggleShuffle()
+            val = cmd.get("value")
+            if val is not None:
+                self._apply_local_shuffle(bool(val))
+            else:
+                self._apply_local_shuffle(not self._shuffle)
         elif action == "repeat":
             self._repeat_mode = int(cmd.get("value") if cmd.get("value") is not None else (self._repeat_mode + 1) % 3) % 3
             self._settings.setValue("repeatMode", self._repeat_mode)
+            self.playerChanged.emit()
+        elif action == "play_queue_index":
+            self._connect.claim_local_playback()
+            target_idx = int(cmd.get("value") if cmd.get("value") is not None else cmd.get("queueIndex", -1))
+            active_q = self._online_queue if self._online_queue_active() else self._queue
+            track_hint = cmd.get("track") if isinstance(cmd.get("track"), dict) else None
+            hint_vid = str(track_hint.get("videoId") or "") if track_hint else ""
+            chosen = target_idx if 0 <= target_idx < len(active_q) else -1
+            if chosen >= 0 and hint_vid:
+                row_vid = self._local_video_id(active_q[chosen]) or connect_controller.extract_video_id(active_q[chosen])
+                if row_vid and row_vid != hint_vid:
+                    alt = next((i for i, r in enumerate(active_q)
+                                if (self._local_video_id(r) or connect_controller.extract_video_id(r)) == hint_vid), -1)
+                    if alt >= 0:
+                        chosen = alt
+            elif chosen < 0 and hint_vid:
+                chosen = next((i for i, r in enumerate(active_q)
+                               if (self._local_video_id(r) or connect_controller.extract_video_id(r)) == hint_vid), -1)
+            if chosen >= 0:
+                if self._online_queue_active():
+                    self._online_index = chosen
+                    self._play_online(self._online_queue[chosen])
+                else:
+                    self._queue_index = chosen
+                    self._start_queue_track(self._queue[chosen])
+            elif track_hint:
+                self._start_transferred_playback({"track": track_hint, "queue": [track_hint], "queueIndex": 0, "playing": True})
+        elif action in ("enqueue_next", "enqueue_end"):
+            track_hint = cmd.get("track") if isinstance(cmd.get("track"), dict) else None
+            conv = connect_controller.connect_payload_to_track(track_hint)
+            if conv:
+                entry = self._resolve_local_track_by_video_id(conv.get("video_id")) or conv
+                after_current = (action == "enqueue_next")
+                if self._online_queue_active():
+                    pos = self._online_index + 1 if after_current else len(self._online_queue)
+                    self._online_queue.insert(max(0, min(pos, len(self._online_queue))), entry)
+                elif self._queue:
+                    pos = self._queue_current_index() + 1 if after_current else len(self._queue)
+                    self._queue.insert(max(0, min(pos, len(self._queue))), entry)
+                    self._queue_index = self._queue_current_index()
+                else:
+                    if entry.get("path"):
+                        self._queue = [entry]
+                        self._queue_index = 0
+                    else:
+                        self._online_queue = [entry]
+                        self._online_index = 0
+                self.playerChanged.emit()
+        elif action == "move_queue":
+            src = int(cmd.get("fromIndex", -1))
+            dst = int(cmd.get("toIndex", -1))
+            from_vid = str(cmd.get("fromVideoId") or "")
+            to_vid = str(cmd.get("toVideoId") or "")
+            active_q = self._online_queue if self._online_queue_active() else self._queue
+            if from_vid and (not (0 <= src < len(active_q)) or (self._local_video_id(active_q[src]) or connect_controller.extract_video_id(active_q[src])) != from_vid):
+                f = next((i for i, r in enumerate(active_q) if (self._local_video_id(r) or connect_controller.extract_video_id(r)) == from_vid), -1)
+                if f >= 0:
+                    src = f
+            if to_vid and not (0 <= dst < len(active_q)):
+                t = next((i for i, r in enumerate(active_q) if (self._local_video_id(r) or connect_controller.extract_video_id(r)) == to_vid), -1)
+                if t >= 0:
+                    dst = t
+            if self._online_queue_active():
+                if 0 <= src < len(self._online_queue) and 0 <= dst < len(self._online_queue) and src != dst:
+                    cur = self._online_queue[self._online_index]
+                    self._online_queue.insert(dst, self._online_queue.pop(src))
+                    self._online_index = self._online_queue.index(cur)
+                    self.playerChanged.emit()
+            elif 0 <= src < len(self._queue) and 0 <= dst < len(self._queue) and src != dst:
+                self._queue.insert(dst, self._queue.pop(src))
+                self._queue_index = self._queue_current_index()
+                self.playerChanged.emit()
+        elif action == "remove_queue":
+            idx = int(cmd.get("value", -1))
+            track_hint = cmd.get("track") if isinstance(cmd.get("track"), dict) else None
+            hint_vid = str(track_hint.get("videoId") or "") if track_hint else ""
+            active_q = self._online_queue if self._online_queue_active() else self._queue
+            if hint_vid and (not (0 <= idx < len(active_q)) or (self._local_video_id(active_q[idx]) or connect_controller.extract_video_id(active_q[idx])) != hint_vid):
+                f = next((i for i, r in enumerate(active_q) if (self._local_video_id(r) or connect_controller.extract_video_id(r)) == hint_vid), -1)
+                if f >= 0:
+                    idx = f
+            if self._online_queue_active():
+                if 0 <= idx < len(self._online_queue) and idx != self._online_index:
+                    cur = self._online_queue[self._online_index]
+                    del self._online_queue[idx]
+                    self._online_index = self._online_queue.index(cur)
+                    self.playerChanged.emit()
+            elif 0 <= idx < len(self._queue) and idx != self._queue_index:
+                del self._queue[idx]
+                self._queue_index = self._queue_current_index()
+                self.playerChanged.emit()
+        elif action == "clear_queue":
+            if self._online_queue_active():
+                cur = self._online_queue[self._online_index]
+                self._reset_online_queue()
+                self._online_queue, self._online_index = [cur], 0
+            elif 0 <= self._queue_index < len(self._queue):
+                self._queue = [self._queue[self._queue_index]]
+                self._queue_index = 0
+            else:
+                self._queue = []
+                self._queue_index = -1
+            self.playerChanged.emit()
+        elif action == "autoplay":
+            enabled = bool(cmd.get("value"))
+            self._settings.setValue("autoplay", enabled)
+            self._preference_changed("autoplay")
+            self.autoplayChanged.emit()
             self.playerChanged.emit()
         elif action in ("play_track", "transfer_here"):
             self._start_transferred_playback(cmd)
@@ -2080,21 +2400,52 @@ class MusicBoxBridge(QObject):
             if 0 <= target < len(queue):
                 self._request_wave(queue[target])
 
+    def _remote_local_match(self, remote_track):
+        if not isinstance(remote_track, dict) or not remote_track:
+            return None
+        vid = connect_controller.extract_video_id(remote_track)
+        return self._resolve_local_track_by_video_id(vid) if vid else None
+
     def crossfade_end_ms(self, item=None) -> int:
         """Instante (ms) en que la canción deja de sonar de verdad; la duración si no se sabe."""
+        if item is None and getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            duration = self._connect.remote_duration_ms()
+            if duration <= 0:
+                return 0
+            local_match = self._remote_local_match(self._connect.remote_track())
+            envelope = self._wave_of(local_match) if local_match else None
+            if envelope:
+                env_dur = float(envelope.get("durationMs") or 0)
+                audible_end = float(envelope.get("audibleEndMs") or 0)
+                if audible_end > duration / 4 and (env_dur <= 0 or abs(env_dur - duration) <= max(5000.0, duration * 0.08)):
+                    return int(min(duration, audible_end))
+            return duration
         duration = self._player.duration()
         envelope = self._wave_of(item if item is not None else self._current)
-        if envelope and envelope.get("audibleEndMs", 0) > duration / 4:
-            return int(min(duration, envelope["audibleEndMs"]))
+        if envelope and duration > 0:
+            env_dur = float(envelope.get("durationMs") or 0)
+            audible_end = float(envelope.get("audibleEndMs") or 0)
+            if audible_end > duration / 4 and (env_dur <= 0 or abs(env_dur - duration) <= max(5000.0, duration * 0.08)):
+                return int(min(duration, audible_end))
         return duration
 
     @Property("QVariantMap", notify=playerChanged)
     def currentWave(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            local_match = self._remote_local_match(self._connect.remote_track())
+            if local_match and self.crossfadeSeconds:
+                self._request_wave(local_match)
+            return (self._wave_of(local_match) if local_match else None) or {}
         self._warm_waves()
         return self._wave_of(self._crossfade.outgoing_track or self._current) or {}
 
     @Property("QVariantMap", notify=playerChanged)
     def nextWave(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            local_next = self._remote_local_match(self._connect.remote_next_track())
+            if local_next and self.crossfadeSeconds:
+                self._request_wave(local_next)
+            return (self._wave_of(local_next) if local_next else None) or {}
         online = self._online_queue_active()
         queue, index = (self._online_queue, self._online_index) if online else (self._queue, self._queue_index)
         if self._crossfade.outgoing is not None:
@@ -2105,10 +2456,18 @@ class MusicBoxBridge(QObject):
         return (self._wave_of(queue[target]) if 0 <= target < len(queue) else None) or {}
 
     @Property(bool, notify=playerChanged)
-    def mixing(self): return self._crossfade.outgoing is not None
+    def mixing(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return False
+        return self._crossfade.outgoing is not None
 
     @Property(int, notify=playerChanged)
     def crossfadeZoneMs(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            seconds = self.crossfadeSeconds
+            if not seconds or self._connect.remote_repeat() == 2 or not self._connect.remote_has_next():
+                return 0
+            return seconds * 1000 if self.crossfade_end_ms() >= seconds * 2000 else 0
         if self._crossfade.outgoing is not None:
             return self._crossfade.zone_ms
         seconds = self.crossfadeSeconds
@@ -2122,6 +2481,8 @@ class MusicBoxBridge(QObject):
 
     @Property(int, notify=playerChanged)
     def crossfadeEndMs(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            return self.crossfade_end_ms()
         return self._crossfade.end_ms if self._crossfade.outgoing is not None else self.crossfade_end_ms()
 
     # ---- pantalla abierta: al reabrir la app queda donde se dejó (junto con la canción y su minuto) ----
@@ -2200,8 +2561,9 @@ class MusicBoxBridge(QObject):
 
     @Property(bool, notify=playerChanged)
     def currentFavorite(self):
-        if not self._current: return False
-        return self._is_fav(self._current)
+        track = self.currentTrack
+        if not track: return False
+        return self._is_fav(track)
 
     # ---- Carpetas de música de este equipo (no se sincronizan: cada dispositivo tiene las suyas) ----
     def _library_roots(self):
@@ -2868,6 +3230,19 @@ class MusicBoxBridge(QObject):
 
     def _playback_source(self):
         """What the queue that is playing came from, as (kind, name): playlist, folder, artist, songs or search."""
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            s_type = self._connect.remote_source_type().lower()
+            s_name = self._connect.remote_source_name()
+            kind_map = {
+                "playlist": "Playlist",
+                "folder": "Carpeta",
+                "album": "Álbum",
+                "artist": "Artista",
+                "history": "Historial",
+                "songs": "Canciones",
+                "search": "Búsqueda de YouTube",
+            }
+            return kind_map.get(s_type, "Playlist" if s_name else "Canciones"), s_name
         playlist, folder = getattr(self, "_playback_origin", ("", ""))
         if playlist:
             return "Playlist", playlist
@@ -3048,6 +3423,37 @@ class MusicBoxBridge(QObject):
     @Property(str, notify=linkChanged)
     def linkError(self): return self._link_error
 
+    @Property(int, notify=linkChanged)
+    def linkRemaining(self): return self._link_remaining
+
+    @Property(bool, constant=True)
+    def cloudConfigured(self): return bool(getattr(self._cloud, "configured", False))
+
+    def _auto_refresh_link(self):
+        if self.authenticated or not self._cloud.configured:
+            return
+        if self._link_auto_retries >= 3:
+            return
+        self._link_auto_retries += 1
+        self._link_countdown.stop()
+        self._link_expires_at = 0.0
+        if self._link_stop is not None:
+            self._link_stop.set()
+        self._link_busy = False
+        QTimer.singleShot(150, self.startLinkLogin)
+
+    def _tick_link_countdown(self):
+        if self._link_state != "waiting" or self._link_expires_at <= 0:
+            self._link_countdown.stop()
+            return
+        remaining = max(0, int(round(self._link_expires_at - time.monotonic())))
+        if remaining != self._link_remaining:
+            self._link_remaining = remaining
+            self.linkChanged.emit()
+        if remaining <= 0:
+            self._link_countdown.stop()
+            self._auto_refresh_link()
+
     def _set_link(self, **values):
         for key, value in values.items():
             setattr(self, "_link_" + key, value)
@@ -3061,6 +3467,9 @@ class MusicBoxBridge(QObject):
         self._link_generation += 1
         generation = self._link_generation
         self._link_stop = threading.Event()
+        self._link_countdown.stop()
+        self._link_expires_at = 0.0
+        self._link_remaining = 0
         self._auth_error = ""
         self.authChanged.emit()
         self._set_link(state="starting", qr="", code="", url="", error="")
@@ -3084,6 +3493,9 @@ class MusicBoxBridge(QObject):
     @Slot()
     def cancelLinkLogin(self):
         self._link_generation += 1
+        self._link_countdown.stop()
+        self._link_expires_at = 0.0
+        self._link_remaining = 0
         if self._link_stop is not None:
             self._link_stop.set()
         code, token = self._link_code, self._link_token
@@ -3097,19 +3509,35 @@ class MusicBoxBridge(QObject):
         state = (result or {}).get("state", "")
         if state == "waiting":
             info = result.get("info") or {}
-            self._set_link(state="waiting", qr=info.get("qr", ""), code=info.get("code", ""),
+            svg = str(info.get("qr_svg") or "")
+            qr_src = ("data:image/svg+xml;utf8," + quote(svg)) if svg else info.get("qr", "")
+            ttl = max(15, int(info.get("expires_in") or 120))
+            self._link_started_at = time.monotonic()
+            self._link_auto_retries = 0
+            self._link_expires_at = self._link_started_at + ttl
+            self._link_remaining = ttl
+            self._link_countdown.start()
+            self._set_link(state="waiting", qr=qr_src, code=info.get("code", ""),
                            url=info.get("link", ""), error="")
             return
         if state == "approved":
+            self._link_countdown.stop()
             self._finish_link_login((result or {}).get("session") or {})
             return
+        self._link_countdown.stop()
+        self._link_expires_at = 0.0
+        self._link_remaining = 0
         self._link_busy = False
         if self._link_stop is not None:
             self._link_stop.set()
         if state in ("done", "cancelled"):
             self._set_link(state="", qr="", code="", url="", error="")
         elif state == "expired":
-            self._set_link(state="expired", qr="", code="", url="",
+            elapsed = (time.monotonic() - self._link_started_at) if self._link_started_at > 0 else 0.0
+            if not self.authenticated and self._cloud.configured and elapsed >= 5.0 and self._link_auto_retries < 3:
+                self._auto_refresh_link()
+                return
+            self._set_link(state="expired",
                            error=i18n.tr("El código caducó. Genera uno nuevo."))
         else:
             self._set_link(state="error", error=(result or {}).get("message") or error
@@ -3435,6 +3863,15 @@ class MusicBoxBridge(QObject):
         self._sync_base_section = deepcopy(incoming)
         if self._user.get("uid"):
             self._settings.setValue("playlistSyncBase/" + self._user["uid"], json.dumps(incoming))
+        prev_cloud_view = (
+            deepcopy(self._playlists),
+            list(self._playlist_order),
+            dict(self._playlist_descriptions),
+            set(self._pinned_playlists),
+            set(self._auto_download_playlists),
+            set(self._favorites),
+            dict(self._online_tracks),
+        )
         data = playlist_sync.merge_playlists(baseline, current, incoming)
         if isinstance(data.get("entryAddedAt"), dict): self._entry_added_at = data["entryAddedAt"]
         if isinstance(data.get("playlists"), dict):
@@ -3454,11 +3891,21 @@ class MusicBoxBridge(QObject):
         self._sync_base["local"] = self._section_hash(self._cloud_state().get("playlists"))
         self._save_clicks()
         self._unify_playlists()
-        self.playlistsChanged.emit()
-        self._apply_library_view()
-        self.discoveryChanged.emit()
-        self.playerChanged.emit()
-        self._reconcile_auto_downloads()
+        next_cloud_view = (
+            self._playlists,
+            self._playlist_order,
+            self._playlist_descriptions,
+            self._pinned_playlists,
+            self._auto_download_playlists,
+            self._favorites,
+            self._online_tracks,
+        )
+        if next_cloud_view != prev_cloud_view:
+            self.playlistsChanged.emit()
+            self._apply_library_view()
+            self.discoveryChanged.emit()
+            self.playerChanged.emit()
+            self._reconcile_auto_downloads()
         if data != incoming:
             self._schedule_cloud_save()
 
@@ -4596,8 +5043,8 @@ class MusicBoxBridge(QObject):
         if connect and connect.is_controlling_remote():
             src_type = "playlist" if self._library_playlist else ("folder" if self._library_folder else "songs")
             src_name = self._library_playlist or self._library_folder or ""
-            q = list(self._library) if index >= 0 else [item]
-            if connect.play_track_on_remote(item, q, max(0, index), src_type, src_name):
+            q = [self._connect_track_dict(r) for r in (list(self._library) if index >= 0 else [item])]
+            if connect.play_track_on_remote(self._connect_track_dict(item), q, max(0, index), src_type, src_name):
                 return
         if connect:
             connect.claim_local_playback()
@@ -4925,7 +5372,16 @@ class MusicBoxBridge(QObject):
     @Slot()
     def shuffleVisible(self):
         if not self._library: return
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            pool = [self._connect_track_dict(r) for r in self._library]
+            start_idx = random.randrange(len(pool))
+            src_type = "playlist" if self._library_playlist else ("folder" if self._library_folder else "songs")
+            src_name = self._library_playlist or self._library_folder or ""
+            if self._connect.play_track_on_remote(pool[start_idx], pool, start_idx, src_type, src_name, shuffle=True):
+                return
         self._reset_online_queue()
+        self._shuffle = True
+        self._settings.setValue("shuffleOn", "true")
         self._queue_artist = self._library_artist
         self._queue = list(self._library)
         self._queue_original = list(self._queue)
@@ -4994,12 +5450,16 @@ class MusicBoxBridge(QObject):
 
     @Slot(int, int)
     def moveQueueItem(self, source, target):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.move_remote_queue(source, target)
+            return
         if self._online_queue_active():
             if 0 <= source < len(self._online_queue) and 0 <= target < len(self._online_queue):
                 current = self._online_queue[self._online_index]
                 self._online_queue.insert(target, self._online_queue.pop(source))
                 self._online_index = self._online_queue.index(current)
                 self.playerChanged.emit()
+                if getattr(self, "_connect", None): self._connect.schedule_publish(250)
             return
         count = len(self._queue)
         if not (0 <= source < count and 0 <= target < count) or source == target:
@@ -5007,30 +5467,40 @@ class MusicBoxBridge(QObject):
         self._queue.insert(target, self._queue.pop(source))
         self._queue_index = self._queue_current_index()
         self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(250)
 
     @Slot(int)
     def removeQueueItem(self, index):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.remove_remote_queue(index)
+            return
         if self._online_queue_active():
             if 0 <= index < len(self._online_queue) and index != self._online_index:
                 current = self._online_queue[self._online_index]
                 del self._online_queue[index]
                 self._online_index = self._online_queue.index(current)
                 self.playerChanged.emit()
+                if getattr(self, "_connect", None): self._connect.schedule_publish(250)
             return
         if not (0 <= index < len(self._queue)) or index == self._queue_index:
             return
         del self._queue[index]
         self._queue_index = self._queue_current_index()
         self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(250)
 
     @Slot()
     def clearQueue(self):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.clear_remote_queue()
+            return
         if self._online_queue_active():
             current = self._online_queue[self._online_index]
             self._reset_online_queue()
             self._online_queue, self._online_index = [current], 0
             self._autoplay_tried = current.get("id", "")
             self.playerChanged.emit()
+            if getattr(self, "_connect", None): self._connect.schedule_publish(250)
             return
         if 0 <= self._queue_index < len(self._queue):
             self._queue = [self._queue[self._queue_index]]
@@ -5039,8 +5509,12 @@ class MusicBoxBridge(QObject):
             self._queue = []
             self._queue_index = -1
         self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(250)
 
     def _enqueue(self, track, after_current):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.enqueue_remote(self._connect_track_dict(dict(track or {})), after_current)
+            return
         item = dict(track or {})
         path = item.get("path", "")
         if not path or not Path(path).is_file():
@@ -5056,6 +5530,7 @@ class MusicBoxBridge(QObject):
         self._queue.insert(max(0, min(position, len(self._queue))), item)
         self._queue_index = self._queue_current_index()
         self.playerChanged.emit()
+        if getattr(self, "_connect", None): self._connect.schedule_publish(250)
 
     @Slot("QVariantMap")
     def playNextTrack(self, track):
@@ -5067,6 +5542,9 @@ class MusicBoxBridge(QObject):
 
     @Slot(int)
     def playQueueIndex(self, index):
+        if getattr(self, "_connect", None) and self._connect.is_controlling_remote():
+            self._connect.play_remote_queue_index(index)
+            return
         self._playback_failures = set()
         if self._online_queue_active():
             if 0 <= index < len(self._online_queue):
@@ -5118,8 +5596,9 @@ class MusicBoxBridge(QObject):
 
     @Slot()
     def toggleFavorite(self):
-        if not self._current: return
-        self._toggle_favorite_item(self._current)
+        track = self.currentTrack
+        if not track: return
+        self._toggle_favorite_item(track)
 
 
     @Slot()

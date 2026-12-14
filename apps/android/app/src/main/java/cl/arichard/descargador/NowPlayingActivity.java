@@ -78,6 +78,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
                 @Override public void onRemoteProgressTick(int positionMs, int durationMs) {
                     if (!isUserSeeking && cl.arichard.descargador.data.DeviceConnectManager.getInstance(NowPlayingActivity.this).isControllingRemote()) {
                         updateProgress(positionMs, durationMs);
+                        updateActiveLyricsLine(positionMs);
                     }
                 }
                 @Override public void onConnectMessage(String message) {
@@ -644,8 +645,10 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         }
         if (remote != null && remote.track != null) {
             String key = remote.id + "|" + remote.track.videoId + "|" + remote.track.title;
+            String sourceSuffix = (remote.sourceName != null && !remote.sourceName.isEmpty())
+                    ? (" · " + remote.sourceName) : "";
             ((TextView) findViewById(R.id.txtPlayingFromName)).setText(
-                    cl.arichard.descargador.util.Tr.t("Escuchando en ") + remote.name);
+                    cl.arichard.descargador.util.Tr.t("Escuchando en ") + remote.name + sourceSuffix);
             if (!key.equals(remoteTrackKey)) {
                 remoteTrackKey = key;
                 txtTitle.setText(remote.track.title);
@@ -656,11 +659,13 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
                 Song pseudo = remote.track.toSong(this);
                 updateFavoriteButton(pseudo);
                 waveBinder.bind(pseudo);
+                loadLyricsForSong(pseudo, false);
             }
             boolean nowPlaying = connect.isDisplayPlaying();
             if (lastRemotePlaying == null || lastRemotePlaying != nowPlaying) {
                 lastRemotePlaying = nowPlaying;
                 updatePlaybackState(nowPlaying);
+                syncLyrics();
             }
             boolean nowLoading = connect.isDisplayLoading();
             if (lastRemoteLoading == null || lastRemoteLoading != nowLoading) {
@@ -775,8 +780,15 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         }
         if (btnLyricsRetry != null) {
             btnLyricsRetry.setText(cl.arichard.descargador.util.Tr.t("Reintentar"));
-            btnLyricsRetry.setOnClickListener(v -> loadLyricsForSong(PlayerManager.getInstance().getCurrentSong(), true));
+            btnLyricsRetry.setOnClickListener(v -> loadLyricsForSong(currentDisplaySong(), true));
         }
+    }
+
+    private Song currentDisplaySong() {
+        cl.arichard.descargador.data.DeviceConnectManager connect =
+                cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+        if (connect.isControllingRemote()) return connect.getDisplaySong();
+        return PlayerManager.getInstance().getCurrentSong();
     }
 
     private void toggleLyricsMode() {
@@ -791,7 +803,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
     private void loadLyricsForSong(Song song, boolean force) {
         if (song == null || recyclerLyrics == null) return;
         final String key = songKey(song);
-        int playbackDuration = PlayerManager.getInstance().getDuration();
+        int playbackDuration = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).getDisplayDurationMs();
         int duration = (int) Math.round((playbackDuration > 0 ? playbackDuration : song.getDuration()) / 1000.0);
         if (!force && key.equals(lyricsSongKey) && Math.abs(duration - lyricsDurationSeconds) <= 1
                 && (duration > 0) == (lyricsDurationSeconds > 0)) return;
@@ -819,7 +831,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
                     song.getTitle(), song.getArtist(), song.getAlbum(), duration, song.getVideoId(), song.getPath());
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || token != lyricsRequestToken
-                        || !key.equals(songKey(PlayerManager.getInstance().getCurrentSong()))) return;
+                        || !key.equals(songKey(currentDisplaySong()))) return;
                 currentLyrics = result;
                 applyLyricsResult(currentLyrics);
                 updateModeSelectors();
@@ -860,7 +872,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         txtLyricsBadge.setVisibility(View.VISIBLE);
         txtLyricsBadge.setText(cl.arichard.descargador.util.Tr.t(result.synced ? "Sincronizada" : "Texto"));
         txtLyricsSource.setText(cl.arichard.descargador.util.Tr.t(result.source));
-        int pos = PlayerManager.getInstance().getCurrentPosition();
+        int pos = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).getDisplayPositionMs();
         activeLyricsIndex = result.synced ? cl.arichard.descargador.util.LyricsFetcher.activeLineIndex(result.lines, pos) : -1;
         lyricsAdapter.setData(result.lines, result.synced, activeLyricsIndex);
         if (result.synced && activeLyricsIndex >= 0) {
@@ -886,11 +898,12 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
     private void syncLyrics() {
         recyclerLyrics.removeCallbacks(lyricsTick);
         if (!screenResumed || !isLyricsMode || !currentLyrics.synced) return;
-        PlayerManager player = PlayerManager.getInstance();
-        int position = player.getCurrentPosition();
+        cl.arichard.descargador.data.DeviceConnectManager connect =
+                cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+        int position = connect.getDisplayPositionMs();
         updateActiveLyricsLine(position);
         int nextLine = activeLyricsIndex + 1;
-        if (player.isPlaying() && nextLine < currentLyrics.lines.size()) {
+        if (connect.isDisplayPlaying() && nextLine < currentLyrics.lines.size()) {
             long untilNext = currentLyrics.lines.get(nextLine).timeMs - position;
             recyclerLyrics.postDelayed(lyricsTick, Math.max(16L, Math.min(100L, untilNext)));
         }
@@ -923,7 +936,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
     }
 
     private void toggleCurrentFavorite() {
-        Song song = PlayerManager.getInstance().getCurrentSong();
+        Song song = currentDisplaySong();
         if (song == null) return;
         PlaylistManager.getInstance(this).toggleFavoriteSong(song);
         updateFavoriteButton(song);

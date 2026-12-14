@@ -22,7 +22,22 @@ Object.assign(MUSICBOX_EN, {
   'Esa pista solo existe localmente en ':'That track only exists locally on ',
   'Esta canción es solo local y no se puede transferir a otro dispositivo.':'This local-only song cannot be transferred to another device.',
   'Abre MusicBox en tu teléfono o computador con tu cuenta para controlar o cambiar la reproducción al instante.':'Open MusicBox on your phone or computer with your account to control or switch playback instantly.',
-  'Inicia sesión para conectar y controlar MusicBox entre tus dispositivos.':'Sign in to connect and control MusicBox across your devices.'
+  'Inicia sesión para conectar y controlar MusicBox entre tus dispositivos.':'Sign in to connect and control MusicBox across your devices.',
+  'Iniciar sesión con QR':'Sign in with QR',
+  'Inicia sesión con tu teléfono':'Sign in with your phone',
+  'Escanea el código desde MusicBox en tu celular para entrar al instante.':'Scan the code from MusicBox on your phone to sign in instantly.',
+  'Generando código…':'Generating code…',
+  'Generando…':'Generating…',
+  'Actualizando código…':'Refreshing code…',
+  'Esperando aprobación en el teléfono…':'Waiting for approval on your phone…',
+  'Expira en':'Expires in',
+  'Código expirado':'Code expired',
+  'Actualizar código':'Refresh code',
+  'El código expiró.':'The code expired.',
+  'Genera un código nuevo para continuar.':'Generate a new code to continue.',
+  'Listo. Entrando…':'Done. Signing in…',
+  'Continuar como invitado':'Continue as guest',
+  'A continuación':'Up next'
 });
 window.translateText = function(text) {
   const lang = typeof state !== 'undefined' ? (state.language === 'auto' ? (navigator.language || 'es').slice(0, 2) : state.language) : 'es';
@@ -62,7 +77,7 @@ document.addEventListener('DOMContentLoaded', () => {
   run();
   new MutationObserver((records) => {
     if (applying || scheduled) return;
-    const relevant = records.some(r => r.target?.id !== 'current-time' && r.target?.id !== 'total-time');
+    const relevant = records.some(r => r.target?.id !== 'current-time' && r.target?.id !== 'total-time' && r.target?.id !== 'qr-login-countdown');
     if (!relevant) return;
     scheduled = true;
     queueMicrotask(run);

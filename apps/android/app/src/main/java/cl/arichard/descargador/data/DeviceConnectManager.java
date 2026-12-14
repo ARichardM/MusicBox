@@ -1,10 +1,12 @@
 package cl.arichard.descargador.data;
 
 import android.content.Context;
+import android.database.ContentObserver;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import cl.arichard.descargador.R;
 import cl.arichard.descargador.model.Song;
@@ -34,11 +36,11 @@ import java.util.UUID;
 public final class DeviceConnectManager {
     private static final String TAG = "MusicBoxConnect";
     public static final long HEARTBEAT_INTERVAL_MS = 20_000L;
-    public static final long DEVICE_ONLINE_WINDOW_MS = 120_000L;
-    private static final long IDLE_HEARTBEAT_INTERVAL_MS = 45_000L;
-    public static final long COMMAND_MAX_AGE_MS = 35_000L;
+    public static final long DEVICE_ONLINE_WINDOW_MS = 300_000L;
+    private static final long IDLE_HEARTBEAT_INTERVAL_MS = 30_000L;
+    public static final long COMMAND_MAX_AGE_MS = 60_000L;
     private static final long OPTIMISTIC_TTL_MS = 2_400L;
-    private static final int MAX_SHARED_QUEUE = 25;
+    public static final int MAX_SHARED_QUEUE = 350;
 
     public static final String PLATFORM_ANDROID = "android";
     public static final String PLATFORM_WINDOWS = "windows";
@@ -79,6 +81,24 @@ public final class DeviceConnectManager {
             return obj;
         }
 
+        public JSONObject toCompactJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("videoId", videoId);
+                obj.put("title", title);
+                obj.put("artist", artist);
+                if (durationMs > 0) obj.put("durationMs", durationMs);
+                if (!album.isEmpty() && !"YouTube".equals(album)) obj.put("album", album);
+                String defThumb = videoId.isEmpty() ? "" : ("https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg");
+                if (thumbnail != null && (thumbnail.startsWith("http://") || thumbnail.startsWith("https://"))
+                        && !thumbnail.equals(defThumb)) {
+                    obj.put("thumbnail", thumbnail);
+                }
+                if (localOnly) obj.put("localOnly", true);
+            } catch (Exception ignored) {}
+            return obj;
+        }
+
         public static TrackInfo fromJson(JSONObject obj) {
             if (obj == null) return null;
             String title = obj.optString("title", "");
@@ -110,7 +130,9 @@ public final class DeviceConnectManager {
         }
 
         public String coverUrl() {
-            if (!thumbnail.isEmpty()) return thumbnail;
+            if (thumbnail != null && (thumbnail.startsWith("http://") || thumbnail.startsWith("https://"))) {
+                return thumbnail;
+            }
             if (!videoId.isEmpty()) return "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
             return "";
         }
@@ -130,6 +152,7 @@ public final class DeviceConnectManager {
         public final boolean muted;
         public final boolean shuffle;
         public final int repeat;
+        public final boolean autoplay;
         public final String sourceType;
         public final String sourceName;
         public final long updatedAt;
@@ -137,12 +160,24 @@ public final class DeviceConnectManager {
         public final TrackInfo track;
         public final List<TrackInfo> queue;
         public final int queueIndex;
+        public final int queueOffset;
+        public final int queueTotal;
 
         public DeviceState(String id, String name, String platform, boolean online, boolean active,
                            boolean playing, boolean loading, int positionMs, int durationMs,
                            float volume, boolean muted, boolean shuffle, int repeat,
                            String sourceType, String sourceName, long updatedAt, long heartbeatAt,
                            TrackInfo track, List<TrackInfo> queue, int queueIndex) {
+            this(id, name, platform, online, active, playing, loading, positionMs, durationMs,
+                    volume, muted, shuffle, repeat, true, sourceType, sourceName, updatedAt, heartbeatAt,
+                    track, queue, queueIndex, 0, queue == null ? 0 : queue.size());
+        }
+
+        public DeviceState(String id, String name, String platform, boolean online, boolean active,
+                           boolean playing, boolean loading, int positionMs, int durationMs,
+                           float volume, boolean muted, boolean shuffle, int repeat, boolean autoplay,
+                           String sourceType, String sourceName, long updatedAt, long heartbeatAt,
+                           TrackInfo track, List<TrackInfo> queue, int queueIndex, int queueOffset, int queueTotal) {
             this.id = id == null ? "" : id;
             this.name = name == null ? "" : name;
             this.platform = normalizePlatform(platform);
@@ -156,6 +191,7 @@ public final class DeviceConnectManager {
             this.muted = muted;
             this.shuffle = shuffle;
             this.repeat = Math.max(0, Math.min(2, repeat));
+            this.autoplay = autoplay;
             this.sourceType = sourceType == null ? "songs" : sourceType;
             this.sourceName = sourceName == null ? "" : sourceName;
             this.updatedAt = updatedAt;
@@ -163,6 +199,8 @@ public final class DeviceConnectManager {
             this.track = track;
             this.queue = queue == null ? Collections.emptyList() : queue;
             this.queueIndex = queueIndex;
+            this.queueOffset = Math.max(0, queueOffset);
+            this.queueTotal = Math.max(this.queue.size(), queueTotal);
         }
 
         public boolean isOnlineAt(long nowMs) {
@@ -203,14 +241,17 @@ public final class DeviceConnectManager {
                     (float) obj.optDouble("volume", 1.0),
                     obj.optBoolean("muted", false),
                     obj.optBoolean("shuffle", false),
-                    obj.optInt("repeat", 1),
+                    obj.optInt("repeat", 0),
+                    obj.optBoolean("autoplay", true),
                     obj.optString("sourceType", "songs"),
                     obj.optString("sourceName", ""),
                     obj.optLong("updatedAt", 0L),
                     obj.optLong("heartbeatAt", obj.optLong("updatedAt", 0L)),
                     track,
                     queue,
-                    obj.optInt("queueIndex", 0)
+                    obj.optInt("queueIndex", 0),
+                    obj.optInt("queueOffset", 0),
+                    obj.optInt("queueTotal", queue.size())
             );
         }
     }
@@ -222,9 +263,16 @@ public final class DeviceConnectManager {
         public final String fromPlatform;
         public final String action;
         public final double value;
+        public final boolean hasValue;
         public final TrackInfo track;
         public final List<TrackInfo> queue;
         public final int queueIndex;
+        public final int fromIndex;
+        public final int toIndex;
+        public final String fromVideoId;
+        public final String toVideoId;
+        public final int queueOffset;
+        public final Boolean shuffle;
         public final int positionMs;
         public final boolean playing;
         public final String sourceType;
@@ -234,15 +282,30 @@ public final class DeviceConnectManager {
         public Command(String cmdId, String fromId, String fromName, String fromPlatform, String action,
                        double value, TrackInfo track, List<TrackInfo> queue, int queueIndex,
                        int positionMs, boolean playing, String sourceType, String sourceName, long sentAt) {
+            this(cmdId, fromId, fromName, fromPlatform, action, value, false, track, queue, queueIndex,
+                    -1, -1, "", "", 0, null, positionMs, playing, sourceType, sourceName, sentAt);
+        }
+
+        public Command(String cmdId, String fromId, String fromName, String fromPlatform, String action,
+                       double value, boolean hasValue, TrackInfo track, List<TrackInfo> queue, int queueIndex,
+                       int fromIndex, int toIndex, String fromVideoId, String toVideoId, int queueOffset, Boolean shuffle,
+                       int positionMs, boolean playing, String sourceType, String sourceName, long sentAt) {
             this.cmdId = cmdId == null ? "" : cmdId;
             this.fromId = fromId == null ? "" : fromId;
             this.fromName = fromName == null ? "" : fromName;
             this.fromPlatform = normalizePlatform(fromPlatform);
             this.action = action == null ? "" : action;
             this.value = value;
+            this.hasValue = hasValue;
             this.track = track;
             this.queue = queue == null ? Collections.emptyList() : queue;
             this.queueIndex = queueIndex;
+            this.fromIndex = fromIndex;
+            this.toIndex = toIndex;
+            this.fromVideoId = fromVideoId == null ? "" : fromVideoId;
+            this.toVideoId = toVideoId == null ? "" : toVideoId;
+            this.queueOffset = Math.max(0, queueOffset);
+            this.shuffle = shuffle;
             this.positionMs = Math.max(0, positionMs);
             this.playing = playing;
             this.sourceType = sourceType == null ? "songs" : sourceType;
@@ -263,6 +326,8 @@ public final class DeviceConnectManager {
                     if (item != null) queue.add(item);
                 }
             }
+            boolean hasVal = obj.has("value") && !obj.isNull("value");
+            Boolean shuf = obj.has("shuffle") && !obj.isNull("shuffle") ? obj.optBoolean("shuffle") : null;
             return new Command(
                     id,
                     obj.optString("fromId", ""),
@@ -270,9 +335,16 @@ public final class DeviceConnectManager {
                     obj.optString("fromPlatform", ""),
                     action,
                     obj.optDouble("value", 0.0),
+                    hasVal,
                     TrackInfo.fromJson(obj.optJSONObject("track")),
                     queue,
                     obj.optInt("queueIndex", 0),
+                    obj.optInt("fromIndex", -1),
+                    obj.optInt("toIndex", -1),
+                    obj.optString("fromVideoId", ""),
+                    obj.optString("toVideoId", ""),
+                    obj.optInt("queueOffset", 0),
+                    shuf,
                     obj.optInt("positionMs", 0),
                     obj.optBoolean("playing", true),
                     obj.optString("sourceType", "songs"),
@@ -348,7 +420,7 @@ public final class DeviceConnectManager {
         if (cmd == null || cmd.cmdId.isEmpty() || cmd.action.isEmpty()) return false;
         if (cmd.cmdId.equals(lastHandledId)) return false;
         if (myDeviceId != null && myDeviceId.equals(cmd.fromId)) return false;
-        if (cmd.sentAt <= 0 || (nowMs - cmd.sentAt) > COMMAND_MAX_AGE_MS) return false;
+        if (cmd.sentAt <= 0 || Math.abs(nowMs - cmd.sentAt) > COMMAND_MAX_AGE_MS) return false;
         return true;
     }
 
@@ -409,9 +481,11 @@ public final class DeviceConnectManager {
     private ListenerRegistration registration;
     private boolean started;
     private boolean foreground = true;
+    private boolean firstSnapshot = true;
     private String lastHandledCmdId = "";
     private String lastPublishedSignature = "";
     private long lastPublishMs;
+    private long lastStateChangeMs;
 
     private List<DeviceState> onlineDevices = new ArrayList<>();
     private String activeDeviceId = "";
@@ -426,7 +500,15 @@ public final class DeviceConnectManager {
     private Boolean optimisticMuted;
     private Boolean optimisticShuffle;
     private Integer optimisticRepeat;
+    private Boolean optimisticAutoplay;
+    private TrackInfo optimisticTrack;
+    private List<TrackInfo> optimisticQueue;
+    private Integer optimisticQueueIndex;
     private long optimisticUntilMs;
+
+    private float volumeBeforeMute = 0.6f;
+    private float lastObservedVolume = -1f;
+    private ContentObserver volumeObserver;
 
     private final Runnable publishRunnable = () -> publishLocalState(false, false);
     private final Runnable heartbeatRunnable = new Runnable() {
@@ -502,11 +584,24 @@ public final class DeviceConnectManager {
         stop(false);
         connectDoc = doc;
         started = true;
+        firstSnapshot = true;
         PlayerManager.getInstance().addListener(localPlaybackListener);
+        registerVolumeObserver();
         ensureListenerState();
         publishLocalState(true, false);
         handler.removeCallbacks(heartbeatRunnable);
         handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS);
+    }
+
+    public void refreshNow() {
+        handler.post(() -> {
+            if (!started) {
+                start();
+                return;
+            }
+            ensureListenerState();
+            publishLocalState(true, false);
+        });
     }
 
     public void setAppForeground(boolean fg) {
@@ -533,6 +628,7 @@ public final class DeviceConnectManager {
             registration = null;
         }
         PlayerManager.getInstance().removeListener(localPlaybackListener);
+        unregisterVolumeObserver();
         started = false;
         connectDoc = null;
         onlineDevices.clear();
@@ -567,6 +663,13 @@ public final class DeviceConnectManager {
         activeDeviceId = parsed.activeDeviceId;
         activeUpdatedAt = parsed.activeUpdatedAt;
 
+        if (firstSnapshot) {
+            firstSnapshot = false;
+            if (parsed.pendingCommand != null && !parsed.pendingCommand.cmdId.isEmpty()
+                    && Math.abs(now - parsed.pendingCommand.sentAt) > 10_000L) {
+                lastHandledCmdId = parsed.pendingCommand.cmdId;
+            }
+        }
         if (shouldExecuteCommand(parsed.pendingCommand, deviceId, lastHandledCmdId, now)) {
             lastHandledCmdId = parsed.pendingCommand.cmdId;
             executeIncomingCommand(parsed.pendingCommand);
@@ -598,7 +701,7 @@ public final class DeviceConnectManager {
     private DeviceState findBestRemoteActive(long nowMs) {
         if (!activeDeviceId.isEmpty() && !activeDeviceId.equals(deviceId)) {
             DeviceState designated = findDevice(activeDeviceId);
-            if (designated != null && designated.isOnlineAt(nowMs) && (designated.playing || designated.track != null)) {
+            if (designated != null && designated.isOnlineAt(nowMs) && designated.playing && designated.track != null) {
                 return designated;
             }
         }
@@ -634,37 +737,176 @@ public final class DeviceConnectManager {
                 pm.seekTo((int) Math.max(0, cmd.value));
                 break;
             case "shuffle":
-                pm.toggleShuffle();
+                if (cmd.hasValue) pm.setShuffle(cmd.value > 0.5);
+                else pm.toggleShuffle();
                 break;
             case "repeat":
-                pm.toggleRepeat();
+                if (cmd.hasValue) pm.setRepeatMode((int) Math.round(cmd.value));
+                else pm.toggleRepeat();
                 break;
-            case "volume":
-                applySystemVolume((float) cmd.value);
+            case "volume": {
+                float v = (float) cmd.value;
+                if (v > 0.02f) volumeBeforeMute = v;
+                applySystemVolume(v);
                 break;
-            case "mute":
-                applySystemVolume(cmd.value > 0 ? 0f : 0.6f);
+            }
+            case "mute": {
+                boolean wantMute = cmd.value > 0.5;
+                if (wantMute) {
+                    float cur = readSystemVolume();
+                    if (cur > 0.02f) volumeBeforeMute = cur;
+                    applySystemVolume(0f);
+                } else {
+                    applySystemVolume(volumeBeforeMute > 0.02f ? volumeBeforeMute : 0.6f);
+                }
                 break;
-            case "play_queue_index":
-                pm.playQueueIndex((int) cmd.value);
+            }
+            case "play_queue_index": {
+                claimLocalPlayback();
+                int reqIdx = (int) Math.round(cmd.hasValue ? cmd.value : cmd.queueIndex);
+                List<Song> q = pm.getQueue();
+                int chosen = (reqIdx >= 0 && reqIdx < q.size()) ? reqIdx : -1;
+                String hintVid = (cmd.track != null && !cmd.track.videoId.isEmpty()) ? cmd.track.videoId : "";
+                if (!hintVid.isEmpty()) {
+                    if (chosen >= 0) {
+                        TrackInfo atChosen = songToTrackInfo(q.get(chosen));
+                        if (atChosen == null || !hintVid.equals(atChosen.videoId)) {
+                            for (int i = 0; i < q.size(); i++) {
+                                TrackInfo ti = songToTrackInfo(q.get(i));
+                                if (ti != null && hintVid.equals(ti.videoId)) { chosen = i; break; }
+                            }
+                        }
+                    } else {
+                        for (int i = 0; i < q.size(); i++) {
+                            TrackInfo ti = songToTrackInfo(q.get(i));
+                            if (ti != null && hintVid.equals(ti.videoId)) { chosen = i; break; }
+                        }
+                    }
+                }
+                if (chosen >= 0) pm.playQueueIndex(chosen);
+                else if (cmd.track != null) {
+                    Song s = cmd.track.toSong(context);
+                    pm.playTransferred(s, Collections.singletonList(s), 0, true, cmd.sourceType, cmd.sourceName);
+                }
+                break;
+            }
+            case "enqueue_next":
+                if (cmd.track != null) pm.enqueue(cmd.track.toSong(context), true);
+                break;
+            case "enqueue_end":
+                if (cmd.track != null) pm.enqueue(cmd.track.toSong(context), false);
+                break;
+            case "move_queue": {
+                List<Song> q = pm.getQueue();
+                int from = cmd.fromIndex;
+                int to = cmd.toIndex;
+                if (!cmd.fromVideoId.isEmpty()) {
+                    if (from < 0 || from >= q.size() || !cmd.fromVideoId.equals(songToTrackInfo(q.get(from)).videoId)) {
+                        for (int i = 0; i < q.size(); i++) {
+                            if (cmd.fromVideoId.equals(songToTrackInfo(q.get(i)).videoId)) { from = i; break; }
+                        }
+                    }
+                }
+                if (!cmd.toVideoId.isEmpty() && (to < 0 || to >= q.size())) {
+                    for (int i = 0; i < q.size(); i++) {
+                        if (cmd.toVideoId.equals(songToTrackInfo(q.get(i)).videoId)) { to = i; break; }
+                    }
+                }
+                if (from >= 0 && to >= 0 && from < q.size() && to < q.size()) pm.moveQueueItem(from, to);
+                break;
+            }
+            case "remove_queue": {
+                List<Song> q = pm.getQueue();
+                int remIdx = (int) Math.round(cmd.value);
+                String hintVid = (cmd.track != null && !cmd.track.videoId.isEmpty()) ? cmd.track.videoId : "";
+                if (!hintVid.isEmpty()) {
+                    if (remIdx < 0 || remIdx >= q.size() || !hintVid.equals(songToTrackInfo(q.get(remIdx)).videoId)) {
+                        for (int i = 0; i < q.size(); i++) {
+                            if (hintVid.equals(songToTrackInfo(q.get(i)).videoId)) { remIdx = i; break; }
+                        }
+                    }
+                }
+                if (remIdx >= 0 && remIdx < q.size()) pm.removeQueueItem(remIdx);
+                break;
+            }
+            case "clear_queue":
+                pm.clearUpcoming();
+                break;
+            case "autoplay":
+                pm.setAutoplay(cmd.value > 0.5);
                 break;
             case "play_track":
             case "transfer_here":
                 if (cmd.track != null) {
                     claimLocalPlayback();
                     List<Song> songs = new ArrayList<>();
+                    java.util.Set<String> seenVids = new java.util.HashSet<>();
                     Song primary = cmd.track.toSong(context);
                     if (!cmd.queue.isEmpty()) {
-                        for (TrackInfo t : cmd.queue) songs.add(t.toSong(context));
+                        for (TrackInfo t : cmd.queue) {
+                            Song s = t.toSong(context);
+                            songs.add(s);
+                            if (!t.videoId.isEmpty()) seenVids.add(t.videoId);
+                            if (!cmd.track.videoId.isEmpty() && cmd.track.videoId.equals(t.videoId)) primary = s;
+                        }
+                    }
+                    if ("playlist".equalsIgnoreCase(cmd.sourceType) && cmd.sourceName != null && !cmd.sourceName.isEmpty()) {
+                        try {
+                            PlaylistManager plm = PlaylistManager.getInstance(context);
+                            List<Song> resolved = plm.resolveSongs(cmd.sourceName, MusicScanner.scanAllMusic(context));
+                            if (resolved != null && resolved.size() > songs.size()) {
+                                int p0 = -1, p1 = -1;
+                                String firstVid = !cmd.queue.isEmpty() ? cmd.queue.get(0).videoId : cmd.track.videoId;
+                                String secondVid = cmd.queue.size() > 1 ? cmd.queue.get(1).videoId : "";
+                                for (int i = 0; i < resolved.size(); i++) {
+                                    String rv = songToTrackInfo(resolved.get(i)).videoId;
+                                    if (p0 < 0 && !firstVid.isEmpty() && firstVid.equals(rv)) p0 = i;
+                                    if (p1 < 0 && !secondVid.isEmpty() && secondVid.equals(rv)) p1 = i;
+                                }
+                                List<Song> ordered = new ArrayList<>(resolved);
+                                if (p0 >= 0 && p1 >= 0 && p1 < p0) Collections.reverse(ordered);
+                                for (Song r : ordered) {
+                                    TrackInfo ri = songToTrackInfo(r);
+                                    if (ri != null && !ri.videoId.isEmpty() && seenVids.contains(ri.videoId)) continue;
+                                    if (ri != null && !ri.videoId.isEmpty()) seenVids.add(ri.videoId);
+                                    songs.add(r);
+                                }
+                            }
+                        } catch (Exception ignored) {}
                     }
                     if (songs.isEmpty()) songs.add(primary);
-                    pm.playTransferred(primary, songs, cmd.positionMs, cmd.playing, cmd.sourceType, cmd.sourceName);
+                    pm.playTransferred(primary, songs, cmd.positionMs, cmd.playing, cmd.sourceType, cmd.sourceName, cmd.shuffle);
                 }
                 break;
             default:
                 break;
         }
         schedulePublish(120);
+    }
+
+    private void registerVolumeObserver() {
+        unregisterVolumeObserver();
+        lastObservedVolume = readSystemVolume();
+        try {
+            volumeObserver = new ContentObserver(handler) {
+                @Override public void onChange(boolean selfChange) {
+                    float cur = readSystemVolume();
+                    if (Math.abs(cur - lastObservedVolume) >= 0.01f) {
+                        lastObservedVolume = cur;
+                        if (cur > 0.02f) volumeBeforeMute = cur;
+                        schedulePublish(180);
+                    }
+                }
+            };
+            context.getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterVolumeObserver() {
+        if (volumeObserver != null) {
+            try { context.getContentResolver().unregisterContentObserver(volumeObserver); } catch (Throwable ignored) {}
+            volumeObserver = null;
+        }
     }
 
     private void applySystemVolume(float normalized) {
@@ -724,33 +966,57 @@ public final class DeviceConnectManager {
             obj.put("muted", vol <= 0.001f);
             obj.put("shuffle", pm.isShuffle());
             obj.put("repeat", pm.getRepeatMode());
+            obj.put("autoplay", pm.isAutoplay());
             obj.put("sourceType", pm.getSourceType());
             obj.put("sourceName", pm.getSourceName());
             if (current != null) {
                 obj.put("track", songToTrackInfo(current).toJson());
                 JSONArray queueArr = new JSONArray();
                 List<Song> q = pm.getQueue();
-                int idx = Math.max(0, pm.getCurrentIndex());
-                int start = Math.max(0, idx - 3);
-                int end = Math.min(q.size(), start + MAX_SHARED_QUEUE);
-                for (int i = start; i < end; i++) {
-                    queueArr.put(songToTrackInfo(q.get(i)).toJson());
+                int qSize = q.size();
+                int idx = (pm.getCurrentIndex() >= 0 && pm.getCurrentIndex() < qSize) ? pm.getCurrentIndex() : 0;
+                int start = qSize <= MAX_SHARED_QUEUE ? 0 : Math.max(0, idx - 10);
+                int mappedIdx = 0;
+                if (qSize > 0) {
+                    List<Integer> indices = new ArrayList<>();
+                    java.util.Set<Integer> used = new java.util.HashSet<>();
+                    for (int i = start; i < qSize && indices.size() < MAX_SHARED_QUEUE; i++) {
+                        indices.add(i);
+                        used.add(i);
+                    }
+                    if (pm.getRepeatMode() == 1 && indices.size() < MAX_SHARED_QUEUE) {
+                        for (int i = 0; i < qSize && indices.size() < MAX_SHARED_QUEUE; i++) {
+                            if (used.add(i)) indices.add(i);
+                        }
+                    }
+                    for (int origIdx : indices) {
+                        if (origIdx == idx) mappedIdx = queueArr.length();
+                        queueArr.put(songToTrackInfo(q.get(origIdx)).toCompactJson());
+                    }
                 }
                 obj.put("queue", queueArr);
-                obj.put("queueIndex", Math.max(0, idx - start));
+                obj.put("queueIndex", mappedIdx);
+                obj.put("queueOffset", start);
+                obj.put("queueTotal", qSize);
             } else {
                 obj.put("track", JSONObject.NULL);
                 obj.put("queue", new JSONArray());
                 obj.put("queueIndex", 0);
+                obj.put("queueOffset", 0);
+                obj.put("queueTotal", 0);
             }
 
             String signature = obj.toString();
-            if (!force && signature.equals(lastPublishedSignature) && (now - lastPublishMs) < HEARTBEAT_INTERVAL_MS - 1000) {
+            boolean changed = !signature.equals(lastPublishedSignature) || claimActive;
+            if (!force && !changed && (now - lastPublishMs) < HEARTBEAT_INTERVAL_MS - 1000) {
                 return;
+            }
+            if (changed || lastStateChangeMs <= 0L) {
+                lastStateChangeMs = now;
             }
             lastPublishedSignature = signature;
             lastPublishMs = now;
-            obj.put("updatedAt", now);
+            obj.put("updatedAt", lastStateChangeMs);
             obj.put("heartbeatAt", now);
 
             Map<String, Object> patch = new HashMap<>();
@@ -844,9 +1110,85 @@ public final class DeviceConnectManager {
 
     public TrackInfo getDisplayTrack() {
         DeviceState remote = getControlledDevice();
-        if (remote != null) return remote.track;
+        if (remote != null) {
+            if (optimisticTrack != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticTrack;
+            return remote.track;
+        }
         Song local = PlayerManager.getInstance().getCurrentSong();
         return local == null ? null : songToTrackInfo(local);
+    }
+
+    public Song getDisplaySong() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return PlayerManager.getInstance().getCurrentSong();
+        TrackInfo ti = getDisplayTrack();
+        return ti == null ? null : ti.toSong(context);
+    }
+
+    public List<Song> getDisplayQueue() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return PlayerManager.getInstance().getQueue();
+        List<TrackInfo> src = (optimisticQueue != null && System.currentTimeMillis() < optimisticUntilMs)
+                ? optimisticQueue : remote.queue;
+        List<Song> out = new ArrayList<>();
+        if (src != null) {
+            for (TrackInfo t : src) if (t != null) out.add(t.toSong(context));
+        }
+        if (out.isEmpty()) {
+            TrackInfo cur = getDisplayTrack();
+            if (cur != null) out.add(cur.toSong(context));
+        }
+        return out;
+    }
+
+    public List<TrackInfo> getDisplayQueueInfo() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return Collections.emptyList();
+        if (optimisticQueue != null && System.currentTimeMillis() < optimisticUntilMs) return new ArrayList<>(optimisticQueue);
+        List<TrackInfo> out = new ArrayList<>(remote.queue);
+        if (out.isEmpty() && remote.track != null) out.add(remote.track);
+        return out;
+    }
+
+    public int getDisplayQueueIndex() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return PlayerManager.getInstance().getCurrentIndex();
+        List<TrackInfo> q = getDisplayQueueInfo();
+        if (q.isEmpty()) return -1;
+        int idx = (optimisticQueueIndex != null && System.currentTimeMillis() < optimisticUntilMs)
+                ? optimisticQueueIndex : remote.queueIndex;
+        return Math.max(0, Math.min(idx, q.size() - 1));
+    }
+
+    public int getDisplayQueueOffset() {
+        DeviceState remote = getControlledDevice();
+        return remote == null ? 0 : remote.queueOffset;
+    }
+
+    public int getDisplayQueueTotal() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return PlayerManager.getInstance().getQueue().size();
+        int shown = getDisplayQueueInfo().size();
+        return Math.max(shown, remote.queueTotal);
+    }
+
+    public boolean isDisplayAutoplay() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return PlayerManager.getInstance().isAutoplay();
+        if (optimisticAutoplay != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticAutoplay;
+        return remote.autoplay;
+    }
+
+    public String getDisplaySourceType() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return PlayerManager.getInstance().getSourceType();
+        return remote.sourceType;
+    }
+
+    public String getDisplaySourceName() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) return PlayerManager.getInstance().getSourceName();
+        return remote.sourceName;
     }
 
     public boolean isDisplayPlaying() {
@@ -967,11 +1309,16 @@ public final class DeviceConnectManager {
 
     /** Plays a song on the currently selected output device (remote or local). */
     public void playSong(Song song, List<Song> queue, String sourceType, String sourceName) {
+        playSong(song, queue, sourceType, sourceName, null);
+    }
+
+    public void playSong(Song song, List<Song> queue, String sourceType, String sourceName, Boolean forceShuffle) {
         if (song == null) return;
         DeviceState remote = getControlledDevice();
         if (remote == null) {
             PlayerManager pm = PlayerManager.getInstance();
             pm.setPlaybackSource(sourceType, sourceName);
+            if (forceShuffle != null) pm.setShuffle(forceShuffle);
             pm.playSong(song, queue);
             return;
         }
@@ -980,6 +1327,7 @@ public final class DeviceConnectManager {
             claimLocalPlayback();
             PlayerManager pm = PlayerManager.getInstance();
             pm.setPlaybackSource(sourceType, sourceName);
+            if (forceShuffle != null) pm.setShuffle(forceShuffle);
             pm.playSong(song, queue);
             emitMessage(Tr.t("Esta pista solo está en este dispositivo; se reproduce aquí."));
             return;
@@ -987,10 +1335,13 @@ public final class DeviceConnectManager {
         List<TrackInfo> portableQueue = new ArrayList<>();
         int targetIndex = 0;
         if (queue != null && !queue.isEmpty()) {
-            int start = 0;
+            int foundIdx = 0;
             for (int i = 0; i < queue.size(); i++) {
-                if (song.getPath().equals(queue.get(i).getPath())) { start = Math.max(0, i - 2); break; }
+                if (song.getPath().equals(queue.get(i).getPath())) { foundIdx = i; break; }
             }
+            int start = queue.size() <= MAX_SHARED_QUEUE
+                    ? 0
+                    : Math.max(0, Math.min(foundIdx - 10, Math.max(0, queue.size() - MAX_SHARED_QUEUE)));
             for (int i = start; i < queue.size() && portableQueue.size() < MAX_SHARED_QUEUE; i++) {
                 TrackInfo item = songToTrackInfo(queue.get(i));
                 if (!item.localOnly) {
@@ -1003,7 +1354,115 @@ public final class DeviceConnectManager {
         setOptimistic();
         optimisticPlaying = true;
         optimisticPositionMs = 0;
-        sendCommand(remote.id, "play_track", 0, info, portableQueue, targetIndex, 0, true, sourceType, sourceName);
+        optimisticTrack = info;
+        optimisticQueue = new ArrayList<>(portableQueue);
+        optimisticQueueIndex = targetIndex;
+        if (forceShuffle != null) optimisticShuffle = forceShuffle;
+        sendCommand(remote.id, "play_track", 0, info, portableQueue, targetIndex, 0, true,
+                sourceType, sourceName, -1, -1, 0, forceShuffle);
+        notifyChanged();
+    }
+
+    public void playQueueIndex(int localIndex) {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) { PlayerManager.getInstance().playQueueIndex(localIndex); return; }
+        List<TrackInfo> q = getDisplayQueueInfo();
+        if (localIndex < 0 || localIndex >= q.size()) return;
+        TrackInfo target = q.get(localIndex);
+        int offset = getDisplayQueueOffset();
+        setOptimistic();
+        optimisticTrack = target;
+        optimisticQueueIndex = localIndex;
+        optimisticPlaying = true;
+        optimisticPositionMs = 0;
+        sendCommand(remote.id, "play_queue_index", offset + localIndex, target, null, 0, 0, true,
+                "", "", -1, -1, offset, null);
+        syncRemoteTicker();
+        notifyChanged();
+    }
+
+    public void moveQueueItem(int fromLocal, int toLocal) {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) { PlayerManager.getInstance().moveQueueItem(fromLocal, toLocal); return; }
+        List<TrackInfo> q = new ArrayList<>(getDisplayQueueInfo());
+        if (fromLocal < 0 || toLocal < 0 || fromLocal >= q.size() || toLocal >= q.size() || fromLocal == toLocal) return;
+        int playing = getDisplayQueueIndex();
+        TrackInfo moved = q.remove(fromLocal);
+        q.add(toLocal, moved);
+        if (fromLocal == playing) playing = toLocal;
+        else if (fromLocal < playing && playing <= toLocal) playing--;
+        else if (toLocal <= playing && playing < fromLocal) playing++;
+        int offset = getDisplayQueueOffset();
+        TrackInfo neighbor = (toLocal == 0 && q.size() > 1) ? q.get(1) : (toLocal > 0 ? q.get(toLocal - 1) : null);
+        setOptimistic();
+        optimisticQueue = q;
+        optimisticQueueIndex = playing;
+        sendCommand(remote.id, "move_queue", 0, null, null, 0, 0, true,
+                "", "", offset + fromLocal, offset + toLocal,
+                moved != null ? moved.videoId : "",
+                neighbor != null ? neighbor.videoId : "",
+                offset, null);
+        notifyChanged();
+    }
+
+    public void removeQueueItem(int localIndex) {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) { PlayerManager.getInstance().removeQueueItem(localIndex); return; }
+        List<TrackInfo> q = new ArrayList<>(getDisplayQueueInfo());
+        int playing = getDisplayQueueIndex();
+        if (localIndex < 0 || localIndex >= q.size() || localIndex == playing) return;
+        TrackInfo removed = q.remove(localIndex);
+        if (localIndex < playing) playing--;
+        int offset = getDisplayQueueOffset();
+        setOptimistic();
+        optimisticQueue = q;
+        optimisticQueueIndex = playing;
+        sendCommand(remote.id, "remove_queue", offset + localIndex, removed, null, 0, 0, true,
+                "", "", -1, -1, offset, null);
+        notifyChanged();
+    }
+
+    public void clearQueue() {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) { PlayerManager.getInstance().clearUpcoming(); return; }
+        TrackInfo cur = getDisplayTrack();
+        setOptimistic();
+        optimisticQueue = cur == null ? new ArrayList<>() : new ArrayList<>(Collections.singletonList(cur));
+        optimisticQueueIndex = cur == null ? -1 : 0;
+        sendCommand(remote.id, "clear_queue", 0, null, null, 0, 0, true, "", "");
+        notifyChanged();
+    }
+
+    public void enqueueSong(Song song, boolean playNext) {
+        if (song == null) return;
+        DeviceState remote = getControlledDevice();
+        if (remote == null) { PlayerManager.getInstance().enqueue(song, playNext); return; }
+        TrackInfo info = songToTrackInfo(song);
+        if (info == null || info.localOnly) {
+            emitMessage(Tr.t("Esta canción es solo local y no se puede enviar a otro dispositivo."));
+            return;
+        }
+        List<TrackInfo> q = new ArrayList<>(getDisplayQueueInfo());
+        int playing = getDisplayQueueIndex();
+        if (playNext) q.add(Math.max(0, Math.min(playing + 1, q.size())), info);
+        else q.add(info);
+        setOptimistic();
+        optimisticQueue = q;
+        optimisticQueueIndex = playing;
+        sendCommand(remote.id, playNext ? "enqueue_next" : "enqueue_end", 0, info, null, 0, 0, true, "", "");
+        notifyChanged();
+    }
+
+    public void setAutoplay(boolean enabled) {
+        DeviceState remote = getControlledDevice();
+        if (remote == null) {
+            PlayerManager.getInstance().setAutoplay(enabled);
+            schedulePublish(200);
+            return;
+        }
+        setOptimistic();
+        optimisticAutoplay = enabled;
+        sendCommand(remote.id, "autoplay", enabled ? 1 : 0, null, null, 0, 0, true, "", "");
         notifyChanged();
     }
 
@@ -1115,6 +1574,23 @@ public final class DeviceConnectManager {
     private void sendCommand(String targetDeviceId, String action, double value, TrackInfo track,
                              List<TrackInfo> queue, int queueIndex, int positionMs, boolean playing,
                              String sourceType, String sourceName) {
+        sendCommand(targetDeviceId, action, value, track, queue, queueIndex, positionMs, playing,
+                sourceType, sourceName, -1, -1, 0, null);
+    }
+
+    private void sendCommand(String targetDeviceId, String action, double value, TrackInfo track,
+                             List<TrackInfo> queue, int queueIndex, int positionMs, boolean playing,
+                             String sourceType, String sourceName,
+                             int fromIndex, int toIndex, int queueOffset, Boolean shuffle) {
+        sendCommand(targetDeviceId, action, value, track, queue, queueIndex, positionMs, playing,
+                sourceType, sourceName, fromIndex, toIndex, "", "", queueOffset, shuffle);
+    }
+
+    private void sendCommand(String targetDeviceId, String action, double value, TrackInfo track,
+                             List<TrackInfo> queue, int queueIndex, int positionMs, boolean playing,
+                             String sourceType, String sourceName,
+                             int fromIndex, int toIndex, String fromVideoId, String toVideoId,
+                             int queueOffset, Boolean shuffle) {
         if (!started || connectDoc == null || targetDeviceId == null || targetDeviceId.isEmpty()) return;
         try {
             long now = System.currentTimeMillis();
@@ -1131,10 +1607,16 @@ public final class DeviceConnectManager {
             cmd.put("sourceType", sourceType == null ? "" : sourceType);
             cmd.put("sourceName", sourceName == null ? "" : sourceName);
             cmd.put("sentAt", now);
+            if (fromIndex >= 0) cmd.put("fromIndex", fromIndex);
+            if (toIndex >= 0) cmd.put("toIndex", toIndex);
+            if (fromVideoId != null && !fromVideoId.isEmpty()) cmd.put("fromVideoId", fromVideoId);
+            if (toVideoId != null && !toVideoId.isEmpty()) cmd.put("toVideoId", toVideoId);
+            if (queueOffset > 0) cmd.put("queueOffset", queueOffset);
+            if (shuffle != null) cmd.put("shuffle", shuffle);
             if (track != null) cmd.put("track", track.toJson());
             if (queue != null && !queue.isEmpty()) {
                 JSONArray arr = new JSONArray();
-                for (TrackInfo t : queue) arr.put(t.toJson());
+                for (TrackInfo t : queue) arr.put(t.toCompactJson());
                 cmd.put("queue", arr);
             }
             Map<String, Object> patch = new HashMap<>();
@@ -1160,6 +1642,10 @@ public final class DeviceConnectManager {
         optimisticMuted = null;
         optimisticShuffle = null;
         optimisticRepeat = null;
+        optimisticAutoplay = null;
+        optimisticTrack = null;
+        optimisticQueue = null;
+        optimisticQueueIndex = null;
         optimisticUntilMs = 0L;
     }
 

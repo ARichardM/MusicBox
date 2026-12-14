@@ -101,7 +101,9 @@ class QmlUiTests(unittest.TestCase):
 
     def test_click_metrics_use_headphones_instead_of_play_icon(self):
         source = (module.CODE_DIR / "ui" / "Main.qml").read_text(encoding="utf-8")
-        self.assertEqual(source.count('clicks>0?"  ·  🎧 "'), 3)
+        self.assertEqual(source.count('clicks>0?"  ·  🎧 "'), 2)
+        self.assertIn('objectName:"rowPlays"', source)
+        self.assertIn('text:"🎧 "+itemData.clicks', source)
         self.assertNotIn('clicks>0?"  ·  ▶ "', source)
 
     def test_main_window_opens_queue_and_statistics_without_qml_errors(self):
@@ -619,6 +621,235 @@ class QmlUiTests(unittest.TestCase):
                 engine.deleteLater()
                 from PySide6.QtCore import QCoreApplication, QEvent
                 QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_side_player_docked_drawers_resizer_sidebar_playlists_and_compact_controls(self):
+        """Paridad Web↔Desktop: panel lateral de playlists por uso, reproductor redimensionable,
+        panel de letras/cola acoplado a la derecha sin solape y controles compactos en ancho estrecho."""
+        QQuickStyle.setStyle("Material")
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QSettings(str(Path(directory) / "settings.ini"), QSettings.IniFormat)
+            with patch.object(module, "QSettings", return_value=settings), \
+                    patch.object(module, "FirebaseDesktopClient", return_value=SimpleNamespace(refresh_token="", configured=False)), \
+                    patch.object(module.MusicBoxBridge, "refresh"), \
+                    patch.object(module.MusicBoxBridge, "checkForUpdate"), \
+                    patch.object(module.MusicBoxBridge, "refreshForYou"):
+                bridge = module.MusicBoxBridge()
+
+            # 1. Validar persistencia y límites de ancho del reproductor lateral en QSettings aislado
+            self.assertEqual(bridge.sidePlayerWidth, 0)
+            bridge.setSidePlayerWidth(200)
+            self.assertEqual(bridge.sidePlayerWidth, 320)
+            bridge.setSidePlayerWidth(900)
+            self.assertEqual(bridge.sidePlayerWidth, 560)
+            bridge.setSidePlayerWidth(440)
+            self.assertEqual(bridge.sidePlayerWidth, 440)
+            self.assertEqual(int(settings.value("sidePlayerWidth", 0)), 440)
+            bridge.setSidePlayerWidth(0)
+            self.assertEqual(bridge.sidePlayerWidth, 0)
+
+            # 2. Validar ordenamiento de sidebarPlaylists (más reproducida a menos reproducida)
+            thumbnail = QUrl.fromLocalFile(str(module.CODE_DIR / "ui" / "icons" / "music.svg")).toString()
+            bridge._online_tracks["youtube:t1"] = {"id": "t1", "title": "Tema 1", "artist": "Artista A", "thumbnail": thumbnail}
+            bridge._online_tracks["youtube:t2"] = {"id": "t2", "title": "Tema 2", "artist": "Artista B", "thumbnail": thumbnail}
+            bridge._playlists["Chill"] = ["youtube:t1"]
+            bridge._playlists["Gym"] = ["youtube:t1", "youtube:t2"]
+            bridge._playlists["Roadtrip"] = ["youtube:t2"]
+            for _ in range(5):
+                bridge._clicks_stats.record("playlist:Roadtrip", "Roadtrip")
+            for _ in range(2):
+                bridge._clicks_stats.record("playlist:Gym", "Gym")
+            bridge._clicks_stats.record_listening("yt:t2", "Tema 2", thumbnail=thumbnail, millis=180000, start=True, playlist="Roadtrip")
+            bridge._clicks_stats.record_listening("yt:t1", "Tema 1", thumbnail=thumbnail, millis=60000, start=True, playlist="Gym")
+            bridge.playlistsChanged.emit()
+            names = [p["name"] for p in bridge.sidebarPlaylists]
+            self.assertEqual(names[:2], ["Roadtrip", "Gym"])
+
+            # 3. Cargar Main.qml en modo ancho (1440x900) con canción activa
+            bridge._online_queue = [
+                {"id": "t1", "url": "https://example.invalid/t1", "title": "Tema 1", "artist": "Artista A", "thumbnail": thumbnail},
+                {"id": "t2", "url": "https://example.invalid/t2", "title": "Tema 2", "artist": "Artista B", "thumbnail": thumbnail},
+            ]
+            bridge._online_index = 0
+            bridge._current = dict(bridge._online_queue[0])
+            bridge._lyrics._available = True
+            bridge._lyrics.changed.emit()
+
+            engine = QQmlApplicationEngine()
+            errors = []
+            engine.warnings.connect(lambda warnings: errors.extend(warning.toString() for warning in warnings))
+            bridge.attach_engine(engine)
+            engine.rootContext().setContextProperty("musicbox", bridge)
+            downloads = DownloadsController(bridge)
+            bridge.downloads = downloads
+            engine.rootContext().setContextProperty("downloads", downloads)
+            engine.addImageProvider("importer", ImporterImageProvider(downloads.importer))
+            engine.load(QUrl.fromLocalFile(str(module.CODE_DIR / "ui" / "Main.qml")))
+            self.assertTrue(engine.rootObjects(), "\n".join(errors))
+            root = engine.rootObjects()[0]
+            try:
+                root.setProperty("splashVisible", False)
+                root.setProperty("width", 1440)
+                root.setProperty("height", 900)
+                QTest.qWait(320)
+
+                content_stack = root.findChild(QObject, "contentStack")
+                side_player = root.findChild(QObject, "sidePlayer")
+                side_resizer = root.findChild(QObject, "sidePlayerResizer")
+                side_drawer = root.findChild(QObject, "sideDrawerPanel")
+                new_pl_btn = root.findChild(QObject, "sidebarNewPlaylistButton")
+                pl_list = root.findChild(QObject, "sidebarPlaylistsList")
+                self.assertIsNotNone(content_stack)
+                self.assertIsNotNone(side_player)
+                self.assertIsNotNone(side_resizer)
+                self.assertIsNotNone(side_drawer)
+                self.assertIsNotNone(new_pl_btn)
+                self.assertIsNotNone(pl_list)
+                self.assertTrue(root.property("sideLayout"))
+                self.assertTrue(side_player.property("visible"))
+                self.assertFalse(side_drawer.property("visible"))
+                self.assertGreaterEqual(pl_list.property("count"), 3)
+
+                # Abrir Cola acoplada a la derecha del reproductor
+                QMetaObject.invokeMethod(root, "toggleQueuePanel", Qt.DirectConnection)
+                for _ in range(30):
+                    cs_right = content_stack.mapToScene(QPointF(content_stack.property("width"), 0)).x()
+                    sp_left = side_player.mapToScene(QPointF(0, 0)).x()
+                    sp_right = side_player.mapToScene(QPointF(side_player.property("width"), 0)).x()
+                    sd_left = side_drawer.mapToScene(QPointF(0, 0)).x()
+                    if cs_right <= sp_left + 1.5 and sp_right <= sd_left + 1.5 and side_drawer.property("visible"):
+                        break
+                    QTest.qWait(40)
+                self.assertTrue(root.property("sideQueueOpen"))
+                self.assertFalse(root.property("sideLyricsOpen"))
+                self.assertTrue(side_drawer.property("visible"))
+
+                cs_right = content_stack.mapToScene(QPointF(content_stack.property("width"), 0)).x()
+                sp_left = side_player.mapToScene(QPointF(0, 0)).x()
+                sp_right = side_player.mapToScene(QPointF(side_player.property("width"), 0)).x()
+                sd_left = side_drawer.mapToScene(QPointF(0, 0)).x()
+                self.assertLessEqual(cs_right, sp_left + 1.5, "El contenido principal no debe solaparse con el reproductor lateral")
+                self.assertLessEqual(sp_right, sd_left + 1.5, "El reproductor lateral queda a la izquierda del panel de cola")
+
+                # Alternar a Letras con letra disponible: cierra Cola y abre Letras en el mismo carril derecho
+                bridge._lyrics.toggle()
+                QTest.qWait(80)
+                bridge._lyrics._lines = [{"timeMs": 0, "text": "Linea de prueba"}]
+                bridge._lyrics.changed.emit()
+                QTest.qWait(240)
+                self.assertTrue(root.property("sideLyricsOpen"))
+                self.assertFalse(root.property("sideQueueOpen"))
+                self.assertTrue(side_drawer.property("visible"))
+
+                # Si la canción siguiente no tiene letra, el carril lateral se cierra sin dejar franja vacía
+                bridge._lyrics._lines = []
+                bridge._lyrics.changed.emit()
+                QTest.qWait(120)
+                self.assertFalse(side_drawer.property("visible"))
+                bridge._lyrics._lines = [{"timeMs": 0, "text": "Linea de prueba"}]
+                bridge._lyrics.changed.emit()
+                QTest.qWait(120)
+                self.assertTrue(side_drawer.property("visible"))
+
+                # Redimensionar reproductor a 520px y reducir ventana a 1240px: auto-clamp mantiene >= 340px en contenido
+                bridge.setSidePlayerWidth(520)
+                root.setProperty("width", 1240)
+                root.setProperty("height", 760)
+                QTest.qWait(320)
+                self.assertGreaterEqual(content_stack.property("width"), 338, "Auto-clamp debe preservar el área principal legible")
+
+                # En vista de playlist con ancho compacto (< 480), Auto-download y Ordenar pasan a modo compacto
+                root.setProperty("page", 1)
+                QMetaObject.invokeMethod(root, "openLibraryCollection", Qt.DirectConnection, Q_ARG("QVariant", "playlist"), Q_ARG("QVariant", "Roadtrip"))
+                QTest.qWait(260)
+                auto_dl = root.findChild(QObject, "playlistAutoDownload")
+                sort_btn = root.findChild(QObject, "librarySortButton")
+                self.assertIsNotNone(auto_dl)
+                self.assertIsNotNone(sort_btn)
+                if content_stack.property("width") < 480:
+                    self.assertTrue(auto_dl.property("compact"))
+                    self.assertTrue(sort_btn.property("compactSort"))
+
+                # Recorrer Descargas e Historial en ancho estrecho sin errores QML
+                root.setProperty("page", 2)
+                QTest.qWait(180)
+                root.setProperty("page", 3)
+                QTest.qWait(180)
+
+                # Colapsar barra lateral: botón Nueva playlist pasa a 44px
+                if bridge.sidebarExpanded:
+                    bridge.toggleSidebar()
+                    QTest.qWait(320)
+                self.assertAlmostEqual(new_pl_btn.property("width"), 44, delta=2)
+
+                self.assertEqual(errors, [], "\n".join(errors))
+            finally:
+                root.setProperty("visible", False)
+                bridge._listening_timer.stop()
+                bridge._device_timer.stop()
+                engine.deleteLater()
+                from PySide6.QtCore import QCoreApplication, QEvent
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_side_upcoming_adapts_to_shuffle_repeat_and_queue_edits(self):
+        """A continuación en Desktop refleja cambios de Aleatorio, Repetir (cola y canción) y edición de la cola."""
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(str(Path(tmp) / "settings.ini"), QSettings.IniFormat)
+            settings.setValue("muted", True)
+            with patch.object(module, "FirebaseDesktopClient",
+                              return_value=SimpleNamespace(refresh_token="", configured=False)):
+                bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            self.addCleanup(bridge.deleteLater)
+            for timer in (bridge._listening_timer, bridge._device_timer,
+                          bridge._playback_session_timer, bridge._prefetch_timer):
+                timer.stop()
+
+            tracks = [
+                {"id": f"id{i}", "title": f"Track {i}", "artist": f"Artist {i}", "path": f"C:/fake/{i}.mp3"}
+                for i in range(5)
+            ]
+            bridge._queue = list(tracks)
+            bridge._queue_index = 0
+            bridge._current = tracks[0]
+
+            # Orden normal (repeat off)
+            self.assertEqual([t["title"] for t in bridge.sideUpcoming], ["Track 1", "Track 2", "Track 3", "Track 4"])
+
+            # Reordenar cola -> sideUpcoming cambia de inmediato
+            bridge.moveQueueItem(1, 3)
+            self.assertEqual([t["title"] for t in bridge.sideUpcoming], ["Track 2", "Track 3", "Track 1", "Track 4"])
+
+            # Quitar elemento de la cola -> desaparece de sideUpcoming
+            bridge.removeQueueItem(1)
+            self.assertEqual([t["title"] for t in bridge.sideUpcoming], ["Track 3", "Track 1", "Track 4"])
+
+            # Aleatorio ON y OFF -> restaura orden previo
+            before_shuffle = [t["title"] for t in bridge.sideUpcoming]
+            bridge.toggleShuffle()
+            self.assertTrue(bridge.shuffleOn)
+            self.assertEqual(set(t["title"] for t in bridge.sideUpcoming), set(before_shuffle))
+            bridge.toggleShuffle()
+            self.assertFalse(bridge.shuffleOn)
+            self.assertEqual([t["title"] for t in bridge.sideUpcoming], before_shuffle)
+
+            # Última canción + Repetir cola (mode=1) -> envuelve al inicio
+            bridge._queue_index = len(bridge._queue) - 1
+            bridge._current = bridge._queue[bridge._queue_index]
+            self.assertEqual(bridge.sideUpcoming, [])
+            bridge.cycleRepeat()  # 0 -> 1 (all)
+            self.assertEqual(bridge.repeatMode, 1)
+            self.assertEqual([t["title"] for t in bridge.sideUpcoming], ["Track 0", "Track 3", "Track 1"])
+
+            # Repetir canción (mode=2) -> la actual aparece primero con repeating=True
+            bridge.cycleRepeat()  # 1 -> 2 (one)
+            self.assertEqual(bridge.repeatMode, 2)
+            self.assertEqual(len(bridge.sideUpcoming), 1)
+            self.assertEqual(bridge.sideUpcoming[0]["title"], "Track 4")
+            self.assertTrue(bridge.sideUpcoming[0]["repeating"])
+
+            # Limpiar cola con repeat off -> sideUpcoming queda vacío
+            bridge.cycleRepeat()  # 2 -> 0 (off)
+            bridge.clearQueue()
+            self.assertEqual(bridge.sideUpcoming, [])
 
 
 if __name__ == "__main__":

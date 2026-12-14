@@ -1,2 +1,3 @@
 # Saltos de versión que el usuario ordenó explícitamente: «anterior nueva». Cualquier otro salto sigue bloqueado.
 2.3.9 2.4.0  # nueva versión menor: importar playlists por enlace, alternativas, esqueletos de carga y selector MP4
+2.4.19 2.5.0  # nueva versión menor: MusicBox Connect v2 con control total y cola compartida completa, QR auto-refrescable y rediseño de paneles y barra lateral

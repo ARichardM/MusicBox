@@ -546,9 +546,15 @@ public class PlayerManager {
     /** Inicia una reproducción transferida desde otro dispositivo conservando cola, posición y estado. */
     public void playTransferred(Song song, List<Song> newQueue, int positionMs, boolean startPlaying,
                                 String sourceType, String sourceName) {
+        playTransferred(song, newQueue, positionMs, startPlaying, sourceType, sourceName, null);
+    }
+
+    public void playTransferred(Song song, List<Song> newQueue, int positionMs, boolean startPlaying,
+                                String sourceType, String sourceName, Boolean forceShuffle) {
         if (song == null) return;
         cancelPendingAudioRouteChange();
         setPlaybackSource(sourceType, sourceName);
+        if (forceShuffle != null) shuffle = forceShuffle;
         listeningTrackPath = "";
         playbackFailures.clear();
         recoveryPath = "";
@@ -1740,7 +1746,11 @@ public class PlayerManager {
         if (shouldPollProgress()) scheduleProgress();
     }
     public boolean toggleShuffle() {
-        shuffle = !shuffle;
+        return setShuffle(!shuffle);
+    }
+    public boolean setShuffle(boolean enabled) {
+        if (shuffle == enabled) return shuffle;
+        shuffle = enabled;
         queue = new ArrayList<>(originalQueue);
         if (shuffle) Collections.shuffle(queue);
         currentIndex = indexOf(currentSong);
@@ -1749,8 +1759,13 @@ public class PlayerManager {
         return shuffle;
     }
     public int toggleRepeat() {
-        repeatMode = (repeatMode + 1) % 3;
-        context.getSharedPreferences("player", 0).edit().putInt("repeat", repeatMode).apply();
+        return setRepeatMode((repeatMode + 1) % 3);
+    }
+    public int setRepeatMode(int mode) {
+        int clamped = Math.max(0, Math.min(2, mode));
+        repeatMode = clamped;
+        if (context != null) context.getSharedPreferences("player", 0).edit().putInt("repeat", repeatMode).apply();
+        notifyQueue();
         refreshNotification();
         return repeatMode;
     }

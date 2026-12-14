@@ -19,6 +19,8 @@ Item {
     readonly property var videoQualities: ["1080p", "720p", "480p", "360p", qsTr("Mejor disponible")]
     readonly property string badge: musicbox.downloadBadge
     readonly property bool playlistMode: downloads.mode === "playlist"
+    readonly property bool compactPage: width < 760
+    readonly property bool tightPage: width < 540
 
     function focusLinks() { linksArea.area.forceActiveFocus() }
 
@@ -76,32 +78,40 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: width < 980 ? 22 : 34
+        anchors.margins: page.tightPage ? 16 : (width < 980 ? 22 : 34)
         anchors.bottomMargin: 14
         spacing: 14
 
         // ---------- cabecera ----------
         RowLayout {
             Layout.fillWidth: true
-            spacing: 12
+            spacing: page.tightPage ? 8 : 12
             ColumnLayout {
+                Layout.fillWidth: true
                 spacing: 2
-                Text { text: qsTr("Descargas"); color: Theme.fg; font.pixelSize: 22; font.bold: true }
-                Text { text: qsTr("Audio y video, a tu manera."); color: Theme.muted; font.pixelSize: 12 }
+                Text { Layout.fillWidth: true; text: qsTr("Descargas"); color: Theme.fg; font.pixelSize: 22; font.bold: true; elide: Text.ElideRight }
+                Text { Layout.fillWidth: true; text: qsTr("Audio y video, a tu manera."); color: Theme.muted; font.pixelSize: 12; elide: Text.ElideRight }
             }
-            Item { Layout.fillWidth: true }
             PillButton {
-                text: qsTr("Imágenes y nombres…")
+                text: page.tightPage ? "" : qsTr("Imágenes y nombres…")
                 iconName: "image"
+                sidePadding: page.tightPage ? 10 : 16
+                implicitHeight: 36
                 enabled: !page.busy
+                ToolTip.visible: hovered && page.tightPage
+                ToolTip.text: qsTr("Imágenes y nombres…")
                 onClicked: importerDialog.open()
             }
             PillButton {
-                text: qsTr("Importar carpeta…")
+                text: page.tightPage ? "" : qsTr("Importar carpeta…")
                 iconName: "folder"
+                sidePadding: page.tightPage ? 10 : 16
+                implicitHeight: 36
+                ToolTip.visible: hovered && page.tightPage
+                ToolTip.text: qsTr("Importar carpeta…")
                 onClicked: folderImportDialog.open()
             }
-            Badge { text: "MP3  /  MP4"; tone: "accent" }
+            Badge { visible: !page.compactPage; text: "MP3  /  MP4"; tone: "accent" }
         }
 
         // ---------- búsqueda con portadas ----------
@@ -117,25 +127,42 @@ Item {
                 onAccepted: page.openVideoSearch()
             }
             PillButton {
-                text: qsTr("Buscar con portadas")
+                text: page.tightPage ? "" : (page.compactPage ? qsTr("Buscar") : qsTr("Buscar con portadas"))
                 variant: "primary"
                 iconName: "search"
+                sidePadding: page.tightPage ? 12 : 18
+                implicitHeight: 36
                 enabled: !page.busy
+                ToolTip.visible: hovered && page.tightPage
+                ToolTip.text: qsTr("Buscar con portadas")
                 onClicked: page.openVideoSearch()
             }
         }
 
         // ---------- cuerpo ----------
-        RowLayout {
+        ScrollView {
+            id: bodyScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 16
+            clip: true
+            contentWidth: availableWidth
+            contentHeight: page.compactPage ? bodyGrid.implicitHeight : availableHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: page.compactPage ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+
+        GridLayout {
+            id: bodyGrid
+            width: bodyScroll.availableWidth
+            height: page.compactPage ? implicitHeight : bodyScroll.availableHeight
+            columns: page.compactPage ? 1 : 2
+            columnSpacing: 16
+            rowSpacing: 14
 
             // ===== columna izquierda =====
             ColumnLayout {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: 380
+                Layout.fillHeight: !page.compactPage
+                Layout.minimumWidth: 0
                 spacing: 14
 
                 // --- 01 enlaces ---
@@ -305,7 +332,8 @@ Item {
                 // --- resultados: archivos, historial, registro, informe ---
                 Card {
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
+                    Layout.fillHeight: !page.compactPage
+                    Layout.preferredHeight: page.compactPage ? 280 : -1
                     Layout.minimumHeight: 190
                     ColumnLayout {
                         anchors.fill: parent
@@ -338,8 +366,10 @@ Item {
 
             // ===== columna derecha: configuración =====
             Card {
-                Layout.preferredWidth: 318
-                Layout.fillHeight: true
+                Layout.fillWidth: page.compactPage
+                Layout.preferredWidth: page.compactPage ? -1 : 318
+                Layout.fillHeight: !page.compactPage
+                Layout.preferredHeight: page.compactPage ? (settingsScroll.contentHeight + 132) : -1
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 16
@@ -522,18 +552,21 @@ Item {
                 }
             }
         }
+        }
 
         // ---------- pie ----------
         RowLayout {
             Layout.fillWidth: true
             Text {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
                 text: page.format + " · " + qualityBox.currentText + " · "
                       + (page.playlistMode ? qsTr("Playlist") : qsTr("Videos individuales"))
                 color: Theme.muted
                 font.pixelSize: 11
             }
-            Item { Layout.fillWidth: true }
             Text {
+                visible: !page.compactPage
                 text: qsTr("Ctrl + Enter  Descargar     Ctrl + L  Enlaces")
                 color: Theme.muted
                 font.pixelSize: 11

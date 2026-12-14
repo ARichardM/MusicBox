@@ -1,4 +1,4 @@
-const CACHE_NAME = "musicbox-cache-v2.4.19";
+const CACHE_NAME = "musicbox-cache-v2.5.0";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -95,7 +95,13 @@ const SHELL_ASSETS = [
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(async cache => {
     await cache.addAll(SHELL_ASSETS);
-    try { const config=await fetch('./runtime-config.js'); if(config.ok)await cache.put('./runtime-config.js',config); } catch {}
+    try {
+      const config = await fetch('./runtime-config.js', { cache: 'no-store' });
+      const text = config.ok ? await config.clone().text() : '';
+      if (config.ok && !/MUSICBOX_FIREBASE_CONFIG\s*=\s*null\b/.test(text)) {
+        await cache.put('./runtime-config.js', config);
+      }
+    } catch {}
   }).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
@@ -113,7 +119,14 @@ self.addEventListener('fetch', event => {
     const cache = await caches.open(CACHE_NAME);
     try {
       const response = await fetch(event.request);
-      if (response.ok) await cache.put(event.request,response.clone());
+      if (response.ok) {
+        if (url.pathname.endsWith('/runtime-config.js')) {
+          const text = await response.clone().text();
+          if (!/MUSICBOX_FIREBASE_CONFIG\s*=\s*null\b/.test(text)) await cache.put(event.request, response.clone());
+        } else {
+          await cache.put(event.request, response.clone());
+        }
+      }
       return response;
     } catch {
       const cached = await cache.match(event.request,{ignoreSearch:true});

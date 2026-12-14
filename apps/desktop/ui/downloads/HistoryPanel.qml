@@ -4,16 +4,21 @@ import QtQuick.Layouts
 import "../components"
 
 // Historial paginado de descargas: búsqueda, abrir, ver carpeta y volver a ponerlas en cola.
-ColumnLayout {
+Item {
     id: root
     property bool expanded: false
     property int selectedId: -1
+    readonly property bool compactBar: width < 520
+    readonly property bool tightBar: width < 420
     readonly property var selected: {
         for (var i = 0; i < downloads.historyRows.length; i++)
             if (downloads.historyRows[i].id === selectedId) return downloads.historyRows[i]
         return null
     }
-    spacing: 8
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 8
 
     RowLayout {
         Layout.fillWidth: true
@@ -21,29 +26,38 @@ ColumnLayout {
         Field {
             id: searchBox
             Layout.fillWidth: true
-            implicitHeight: 38
+            implicitHeight: 36
             iconName: "search"
             placeholderText: qsTr("Buscar en el historial")
             onAccepted: downloads.historySearchFor(text)
         }
         PillButton {
-            text: qsTr("Buscar")
+            text: root.tightBar ? "" : qsTr("Buscar")
+            iconName: root.tightBar ? "search" : ""
+            sidePadding: root.tightBar ? 10 : 16
             variant: "primary"
             implicitHeight: 36
+            ToolTip.visible: hovered && root.tightBar
+            ToolTip.text: qsTr("Buscar")
             onClicked: downloads.historySearchFor(searchBox.text)
         }
         PillButton {
+            visible: !root.tightBar
             text: qsTr("Todos")
+            sidePadding: root.compactBar ? 12 : 16
             variant: "ghost"
             implicitHeight: 36
             onClicked: { searchBox.text = ""; downloads.historyShowAll() }
         }
         PillButton {
             visible: !root.expanded
-            text: qsTr("Ampliar")
+            text: root.compactBar ? "" : qsTr("Ampliar")
             iconName: "expand_window"
+            sidePadding: root.compactBar ? 10 : 14
             variant: "ghost"
             implicitHeight: 36
+            ToolTip.visible: hovered && root.compactBar
+            ToolTip.text: qsTr("Ampliar")
             onClicked: bigDialog.open()
         }
     }
@@ -54,9 +68,9 @@ ColumnLayout {
         Layout.leftMargin: 12
         Layout.rightMargin: 12
         spacing: 10
-        SectionLabel { text: qsTr("FECHA"); Layout.preferredWidth: 96 }
+        SectionLabel { visible: !root.tightBar; text: qsTr("FECHA"); Layout.preferredWidth: 96 }
         SectionLabel { text: qsTr("CANCIÓN / VIDEO"); Layout.fillWidth: true }
-        SectionLabel { text: qsTr("TIPO"); Layout.preferredWidth: 44 }
+        SectionLabel { visible: !root.compactBar; text: qsTr("TIPO"); Layout.preferredWidth: 44 }
         SectionLabel { text: qsTr("ESTADO"); Layout.preferredWidth: 78 }
     }
 
@@ -94,9 +108,9 @@ ColumnLayout {
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
                     spacing: 10
-                    Text { Layout.preferredWidth: 96; text: modelData.date; color: Theme.muted; font.pixelSize: 11 }
+                    Text { visible: !root.tightBar; Layout.preferredWidth: 96; text: modelData.date; color: Theme.muted; font.pixelSize: 11 }
                     Text { Layout.fillWidth: true; text: modelData.title; color: Theme.fg; font.pixelSize: 12; elide: Text.ElideRight }
-                    Text { Layout.preferredWidth: 44; text: modelData.format; color: Theme.muted; font.pixelSize: 11 }
+                    Text { visible: !root.compactBar; Layout.preferredWidth: 44; text: modelData.format; color: Theme.muted; font.pixelSize: 11 }
                     Text {
                         Layout.preferredWidth: 78
                         text: modelData.stateText
@@ -126,29 +140,39 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 8
         PillButton {
-            text: qsTr("Abrir")
+            text: root.compactBar ? "" : qsTr("Abrir")
             iconName: "play"
+            sidePadding: root.compactBar ? 10 : 16
             implicitHeight: 34
             enabled: root.selected !== null
+            ToolTip.visible: hovered && root.compactBar
+            ToolTip.text: qsTr("Abrir")
             onClicked: downloads.historyOpen(root.selectedId, false)
         }
         PillButton {
-            text: qsTr("Carpeta")
+            text: root.compactBar ? "" : qsTr("Carpeta")
             iconName: "folder"
+            sidePadding: root.compactBar ? 10 : 16
             implicitHeight: 34
             enabled: root.selected !== null
+            ToolTip.visible: hovered && root.compactBar
+            ToolTip.text: qsTr("Carpeta")
             onClicked: downloads.historyOpen(root.selectedId, true)
         }
         PillButton {
-            text: qsTr("A la cola")
+            text: root.compactBar ? "" : qsTr("A la cola")
             iconName: "plus"
+            sidePadding: root.compactBar ? 10 : 16
             implicitHeight: 34
             enabled: root.selected !== null && root.selected.sourceUrl !== "" && !musicbox.downloadRunning
+            ToolTip.visible: hovered && root.compactBar
+            ToolTip.text: qsTr("A la cola")
             onClicked: downloads.historyQueue(root.selectedId)
         }
         Item { Layout.fillWidth: true }
         Spinner { size: 16; visible: downloads.historyLoading && list.count > 0 }
         Text {
+            visible: !root.tightBar
             text: list.count > 0 ? downloads.historyStatus : ""
             color: Theme.muted
             font.pixelSize: 11
@@ -169,6 +193,7 @@ ColumnLayout {
             enabled: downloads.historyHasNext
             onClicked: downloads.historyMove(1)
         }
+    }
     }
 
     // Vista ampliada del mismo historial

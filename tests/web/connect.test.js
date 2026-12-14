@@ -69,7 +69,7 @@ test('MusicBox Connect parses online devices, interpolates position and validate
       name: 'Old PC',
       platform: 'Windows',
       online: true,
-      heartbeatAt: now - 200000,
+      heartbeatAt: now - 360000,
     }),
     'cmd_web-1': JSON.stringify({
       cmdId: 'cmd-77',
@@ -97,10 +97,10 @@ test('MusicBox Connect keeps a device listed while it is only resting', () => {
   const withHeartbeat = (heartbeatAt) => ({
     'dev_web-1': JSON.stringify({ id: 'web-1', name: 'Chrome', platform: 'Web', online: true, heartbeatAt }),
   });
-  assert.equal(Connect.parseConnectDocument(withHeartbeat(now - 90000), 'android-1', now).devices.length, 1,
-    'Un equipo en reposo sigue conectado');
-  assert.equal(Connect.parseConnectDocument(withHeartbeat(now - 150000), 'android-1', now).devices.length, 0,
-    'Sin latido durante dos minutos y medio, ya no está');
+  assert.equal(Connect.parseConnectDocument(withHeartbeat(now - 180000), 'android-1', now).devices.length, 1,
+    'Un equipo en reposo sigue conectado hasta 5 minutos');
+  assert.equal(Connect.parseConnectDocument(withHeartbeat(now - 360000), 'android-1', now).devices.length, 0,
+    'Sin latido durante más de cinco minutos, ya no está');
 });
 
 test('Web frontend HTML, SW and i18n wire MusicBox Connect cleanly', () => {
@@ -112,4 +112,95 @@ test('Web frontend HTML, SW and i18n wire MusicBox Connect cleanly', () => {
   assert.ok(html.includes('connect.js'));
   assert.ok(sw.includes('./connect.js'));
   assert.ok(sw.includes('./icons/devices.svg'));
+});
+
+test('MusicBox Connect v2 exposes remote queue, offset, autoplay, source and optimistic queue commands', () => {
+  const now = 1796432100000;
+  const sent = [];
+  const prevSend = Connect.sendCommand;
+  const prevDevices = Connect._devices;
+  const prevControlled = Connect._controlledDeviceId;
+  const prevOpt = Connect._optimistic;
+  const prevSelfId = Connect._deviceId;
+  try {
+    Connect._deviceId = 'web-self';
+    Connect._controlledDeviceId = 'win-1';
+    Connect._optimistic = {};
+    Connect._devices = [{
+      id: 'win-1',
+      name: 'PC-Estudio',
+      platform: 'windows',
+      online: true,
+      active: true,
+      playing: true,
+      positionMs: 12000,
+      durationMs: 200000,
+      shuffle: true,
+      repeat: 2,
+      autoplay: true,
+      sourceType: 'playlist',
+      sourceName: 'driving',
+      queueOffset: 10,
+      queueTotal: 186,
+      queueIndex: 1,
+      queue: [
+        { videoId: 'aaaaaaaaaaa', title: 'Song A', artist: 'Art A', durationMs: 180000 },
+        { videoId: 'bbbbbbbbbbb', title: 'Song B', artist: 'Art B', durationMs: 200000 },
+        { videoId: 'ccccccccccc', title: 'Song C', artist: 'Art C', durationMs: 210000 },
+      ],
+      track: { videoId: 'bbbbbbbbbbb', title: 'Song B', artist: 'Art B', durationMs: 200000 },
+      updatedAt: now,
+      heartbeatAt: now,
+    }];
+    Connect.sendCommand = (targetId, action, extra) => { sent.push({ targetId, action, extra }); };
+
+    assert.equal(Connect.isControllingRemote(), true);
+    assert.equal(Connect.getDisplayTrack().id, 'bbbbbbbbbbb');
+    assert.equal(Connect.getDisplayQueue().length, 3);
+    assert.equal(Connect.getDisplayQueueIndex(), 1);
+    assert.equal(Connect.getDisplayQueueOffset(), 10);
+    assert.equal(Connect.getDisplayShuffle(), true);
+    assert.equal(Connect.getDisplayRepeatMode(), 'one');
+    assert.equal(Connect.getDisplayAutoplay(), true);
+    assert.deepEqual(Connect.getDisplaySource(), { kind: 'playlist', name: 'driving' });
+
+    // Jump to index 2 -> absolute value 12
+    assert.equal(Connect.handleRemotePlayQueueIndex(2), true);
+    assert.equal(sent.at(-1).action, 'play_queue_index');
+    assert.equal(sent.at(-1).extra.value, 12);
+    assert.equal(sent.at(-1).extra.track.videoId, 'ccccccccccc');
+
+    // Enqueue next
+    assert.equal(Connect.handleRemoteEnqueue({ id: 'ddddddddddd', title: 'Song D', artist: 'Art D', duration: 190 }, true), true);
+    assert.equal(sent.at(-1).action, 'enqueue_next');
+    assert.equal(Connect.getDisplayQueue().length, 4);
+
+    // Move queue item
+    assert.equal(Connect.handleRemoteMoveQueue(3, 1), true);
+    assert.equal(sent.at(-1).action, 'move_queue');
+    assert.equal(sent.at(-1).extra.fromIndex, 13);
+    assert.equal(sent.at(-1).extra.toIndex, 11);
+
+    // Remove queue item
+    assert.equal(Connect.handleRemoteRemoveQueue(0), true);
+    assert.equal(sent.at(-1).action, 'remove_queue');
+    assert.equal(sent.at(-1).extra.value, 10);
+
+    // Autoplay toggle
+    assert.equal(Connect.handleRemoteAutoplay(false), true);
+    assert.equal(sent.at(-1).action, 'autoplay');
+    assert.equal(sent.at(-1).extra.value, 0);
+    assert.equal(Connect.getDisplayAutoplay(), false);
+
+    // Clear queue
+    assert.equal(Connect.handleRemoteClearQueue(), true);
+    assert.equal(sent.at(-1).action, 'clear_queue');
+    assert.equal(Connect.getDisplayQueue().length, 1);
+  } finally {
+    Connect.sendCommand = prevSend;
+    Connect._devices = prevDevices;
+    Connect._controlledDeviceId = prevControlled;
+    Connect._optimistic = prevOpt;
+    Connect._deviceId = prevSelfId;
+  }
 });

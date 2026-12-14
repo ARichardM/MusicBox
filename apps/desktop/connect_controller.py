@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import platform
 import re
 import threading
@@ -11,11 +12,13 @@ import uuid
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+logger = logging.getLogger("musicbox.connect")
+
 HEARTBEAT_INTERVAL_MS = 20_000
-DEVICE_ONLINE_WINDOW_MS = 120_000
-COMMAND_MAX_AGE_MS = 35_000
+DEVICE_ONLINE_WINDOW_MS = 300_000
+COMMAND_MAX_AGE_MS = 60_000
 OPTIMISTIC_TTL_MS = 2_400
-MAX_SHARED_QUEUE = 25
+MAX_SHARED_QUEUE = 350
 
 PLATFORM_ANDROID = "android"
 PLATFORM_WINDOWS = "windows"
@@ -91,7 +94,7 @@ def should_execute_command(cmd: dict | None, my_device_id: str, last_handled_id:
     if str(cmd.get("fromId") or "") == str(my_device_id or ""):
         return False
     sent_at = int(cmd.get("sentAt") or 0)
-    if sent_at <= 0 or (now_ms - sent_at) > COMMAND_MAX_AGE_MS:
+    if sent_at <= 0 or abs(now_ms - sent_at) > COMMAND_MAX_AGE_MS:
         return False
     return True
 
@@ -169,8 +172,8 @@ def track_to_connect_payload(track: dict | None, fallback_duration_ms: int = 0) 
             duration_raw = 0
     duration_ms = max(0, int(duration_raw or fallback_duration_ms or 0))
     thumb = str(track.get("thumbnail") or "").strip()
-    if not thumb and video_id:
-        thumb = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    if not thumb.startswith(("http://", "https://")):
+        thumb = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else ""
     return {
         "videoId": video_id,
         "title": title,
@@ -182,6 +185,30 @@ def track_to_connect_payload(track: dict | None, fallback_duration_ms: int = 0) 
     }
 
 
+def compact_queue_payload(payload: dict | None) -> dict | None:
+    if not isinstance(payload, dict):
+        return None
+    vid = str(payload.get("videoId") or "").strip()
+    out = {
+        "videoId": vid,
+        "title": str(payload.get("title") or "").strip(),
+        "artist": str(payload.get("artist") or "").strip(),
+    }
+    dur = int(payload.get("durationMs") or 0)
+    if dur > 0:
+        out["durationMs"] = dur
+    alb = str(payload.get("album") or "").strip()
+    if alb and alb != "YouTube":
+        out["album"] = alb
+    th = str(payload.get("thumbnail") or "").strip()
+    def_thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else ""
+    if th and th.startswith(("http://", "https://")) and th != def_thumb:
+        out["thumbnail"] = th
+    if payload.get("localOnly") or not vid:
+        out["localOnly"] = True
+    return out
+
+
 def connect_payload_to_track(payload: dict | None) -> dict | None:
     if not isinstance(payload, dict):
         return None
@@ -191,8 +218,8 @@ def connect_payload_to_track(payload: dict | None) -> dict | None:
         return None
     duration_ms = max(0, int(payload.get("durationMs") or 0))
     thumb = str(payload.get("thumbnail") or "").strip()
-    if not thumb and video_id:
-        thumb = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    if not thumb.startswith(("http://", "https://")):
+        thumb = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else ""
     return {
         "id": video_id,
         "video_id": video_id,
@@ -228,9 +255,11 @@ class ConnectController(QObject):
 
         self._active = False
         self._polling = False
+        self._first_snapshot = True
         self._last_handled_cmd_id = ""
         self._last_published_sig = ""
         self._last_publish_ms = 0
+        self._last_state_change_ms = 0
 
         self._online_devices: list[dict] = []
         self._active_device_id = ""
@@ -259,6 +288,21 @@ class ConnectController(QObject):
 
         self._snapshotReady.connect(self._apply_snapshot)
 
+    def _now_ms(self) -> int:
+        fn = getattr(self._cloud, "server_now_ms", None)
+        if callable(fn):
+            try:
+                return int(fn())
+            except Exception:
+                pass
+        return int(time.time() * 1000)
+
+    def refresh_now(self):
+        if not self._active:
+            return
+        self.publish_local_state(True, False)
+        self._poll_now()
+
     @property
     def device_id(self) -> str:
         return self._device_id
@@ -273,6 +317,7 @@ class ConnectController(QObject):
         if self._active:
             return
         self._active = True
+        self._first_snapshot = True
         self.publish_local_state(True, False)
         self._heartbeat_timer.start()
         self._poll_now()
@@ -301,7 +346,7 @@ class ConnectController(QObject):
     def claim_local_playback(self):
         was_remote = self.is_controlling_remote()
         self._controlled_device_id = ""
-        self._local_pinned_at = int(time.time() * 1000)
+        self._local_pinned_at = self._now_ms()
         self._optimistic.clear()
         self._optimistic_until = 0
         self._sync_ticker()
@@ -310,7 +355,7 @@ class ConnectController(QObject):
 
     def _next_poll_ms(self) -> int:
         if self.is_controlling_remote():
-            return 1500
+            return 1400
         local = self._local_state_fn()
         if local.get("playing") or self.other_online_count() > 0:
             return 2000
@@ -327,7 +372,8 @@ class ConnectController(QObject):
         def worker():
             try:
                 fields = self._cloud.load_connect()
-            except Exception:
+            except Exception as exc:
+                logger.warning("Connect poll failed: %s", exc)
                 fields = None
             self._snapshotReady.emit(fields)
 
@@ -338,19 +384,25 @@ class ConnectController(QObject):
         if not self._active:
             return
         if fields is not None:
-            now_ms = int(time.time() * 1000)
+            now_ms = self._now_ms()
             parsed = parse_connect_document(fields, self._device_id, now_ms)
             self._online_devices = parsed["devices"]
             self._active_device_id = parsed["activeDeviceId"]
             self._active_updated_at = parsed["activeUpdatedAt"]
 
             cmd = parsed["command"]
+            if self._first_snapshot:
+                self._first_snapshot = False
+                if isinstance(cmd, dict) and cmd.get("cmdId"):
+                    sent_at = int(cmd.get("sentAt") or 0)
+                    if abs(now_ms - sent_at) > 10_000:
+                        self._last_handled_cmd_id = str(cmd.get("cmdId") or "")
             if should_execute_command(cmd, self._device_id, self._last_handled_cmd_id, now_ms):
                 self._last_handled_cmd_id = str(cmd.get("cmdId") or "")
                 try:
                     self._execute_cmd_fn(cmd)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Connect command execution failed: %s", exc)
                 self.schedule_publish(120)
 
             if self._controlled_device_id and self._controlled_device_id != self._device_id:
@@ -374,7 +426,7 @@ class ConnectController(QObject):
     def _find_best_remote(self, now_ms: int) -> dict | None:
         if self._active_device_id and self._active_device_id != self._device_id:
             dev = self.find_device(self._active_device_id)
-            if dev and is_device_online(dev, now_ms) and (dev.get("playing") or dev.get("track")):
+            if dev and is_device_online(dev, now_ms) and dev.get("playing") and dev.get("track"):
                 return dev
         for dev in self._online_devices:
             if dev.get("id") != self._device_id and is_device_online(dev, now_ms) and dev.get("playing") and dev.get("track"):
@@ -384,7 +436,7 @@ class ConnectController(QObject):
     def publish_local_state(self, force: bool = False, claim_active: bool = False):
         if not self._active or not getattr(self._cloud, "id_token", ""):
             return
-        now_ms = int(time.time() * 1000)
+        now_ms = self._now_ms()
         local = self._local_state_fn()
         playing = bool(local.get("playing"))
         is_active = bool(claim_active or playing or self._device_id == self._active_device_id)
@@ -402,18 +454,24 @@ class ConnectController(QObject):
             "muted": bool(local.get("muted")),
             "shuffle": bool(local.get("shuffle")),
             "repeat": int(local.get("repeat") or 0),
+            "autoplay": bool(local.get("autoplay", True)),
             "sourceType": str(local.get("sourceType") or "songs"),
             "sourceName": str(local.get("sourceName") or ""),
             "track": local.get("track"),
-            "queue": (local.get("queue") or [])[:MAX_SHARED_QUEUE],
+            "queue": [c for c in (compact_queue_payload(it) for it in (local.get("queue") or [])[:MAX_SHARED_QUEUE]) if c],
             "queueIndex": max(0, int(local.get("queueIndex") or 0)),
+            "queueOffset": max(0, int(local.get("queueOffset") or 0)),
+            "queueTotal": max(0, int(local.get("queueTotal") or len(local.get("queue") or []))),
         }
         sig = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        if not force and sig == self._last_published_sig and (now_ms - self._last_publish_ms) < (HEARTBEAT_INTERVAL_MS - 1000):
+        changed = sig != self._last_published_sig or claim_active
+        if not force and not changed and (now_ms - self._last_publish_ms) < (HEARTBEAT_INTERVAL_MS - 1000):
             return
+        if changed or self._last_state_change_ms <= 0:
+            self._last_state_change_ms = now_ms
         self._last_published_sig = sig
         self._last_publish_ms = now_ms
-        payload["updatedAt"] = now_ms
+        payload["updatedAt"] = self._last_state_change_ms
         payload["heartbeatAt"] = now_ms
 
         patch = {"dev_" + safe_connect_key(self._device_id): json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
@@ -425,7 +483,7 @@ class ConnectController(QObject):
     def _publish_offline(self):
         if not getattr(self._cloud, "id_token", ""):
             return
-        now_ms = int(time.time() * 1000)
+        now_ms = self._now_ms()
         payload = {
             "id": self._device_id,
             "name": self._device_name,
@@ -439,15 +497,15 @@ class ConnectController(QObject):
         patch = {"dev_" + safe_connect_key(self._device_id): json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
         try:
             self._cloud.patch_connect(patch)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Connect offline publish failed: %s", exc)
 
     def _patch_async(self, patch: dict):
         def worker():
             try:
                 self._cloud.patch_connect(patch)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Connect patch failed: %s", exc)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -468,11 +526,11 @@ class ConnectController(QObject):
         return self.controlled_device() is not None
 
     def other_online_count(self) -> int:
-        now_ms = int(time.time() * 1000)
+        now_ms = self._now_ms()
         return sum(1 for d in self._online_devices if d.get("id") != self._device_id and is_device_online(d, now_ms))
 
     def ui_devices(self) -> list[dict]:
-        now_ms = int(time.time() * 1000)
+        now_ms = self._now_ms()
         remote = self.controlled_device()
         selected_id = str(remote.get("id")) if remote else self._device_id
         local = self._local_state_fn()
@@ -523,15 +581,74 @@ class ConnectController(QObject):
         }
 
     def _opt(self, key: str, fallback):
-        if int(time.time() * 1000) < self._optimistic_until and key in self._optimistic:
+        if self._now_ms() < self._optimistic_until and key in self._optimistic:
             return self._optimistic[key]
         return fallback
 
+    def remote_queue(self) -> list[dict]:
+        remote = self.controlled_device()
+        if not remote:
+            return []
+        opt_q = self._opt("queue", None)
+        if isinstance(opt_q, list):
+            return list(opt_q)
+        raw_q = remote.get("queue") if isinstance(remote.get("queue"), list) else []
+        out = []
+        for item in raw_q:
+            t = connect_payload_to_track(item)
+            if t:
+                out.append(t)
+        if not out and isinstance(remote.get("track"), dict):
+            cur = connect_payload_to_track(remote["track"])
+            if cur:
+                out.append(cur)
+        return out
+
+    def remote_queue_index(self) -> int:
+        remote = self.controlled_device()
+        if not remote:
+            return -1
+        q = self.remote_queue()
+        if not q:
+            return -1
+        idx = int(self._opt("queueIndex", int(remote.get("queueIndex") or 0)))
+        return max(0, min(idx, len(q) - 1))
+
+    def remote_queue_offset(self) -> int:
+        remote = self.controlled_device()
+        if not remote:
+            return 0
+        return max(0, int(remote.get("queueOffset") or 0))
+
     def remote_track(self) -> dict:
         remote = self.controlled_device()
-        if not remote or not isinstance(remote.get("track"), dict):
+        if not remote:
+            return {}
+        opt_track = self._opt("track", None)
+        if isinstance(opt_track, dict) and opt_track:
+            return dict(opt_track)
+        if not isinstance(remote.get("track"), dict):
             return {}
         return connect_payload_to_track(remote["track"]) or {}
+
+    def remote_next_track(self) -> dict:
+        remote = self.controlled_device()
+        if not remote:
+            return {}
+        queue = self.remote_queue()
+        if len(queue) < 2:
+            return {}
+        idx = self.remote_queue_index()
+        nxt = idx + 1
+        if nxt >= len(queue):
+            if self.remote_repeat() == 1:
+                nxt = 0
+            else:
+                return {}
+        return queue[nxt] if 0 <= nxt < len(queue) else {}
+
+    def remote_has_next(self) -> bool:
+        return bool(self.remote_next_track())
 
     def remote_playing(self) -> bool:
         remote = self.controlled_device()
@@ -547,7 +664,7 @@ class ConnectController(QObject):
         remote = self.controlled_device()
         if not remote:
             return 0
-        now_ms = int(time.time() * 1000)
+        now_ms = self._now_ms()
         if now_ms < self._optimistic_until and "positionMs" in self._optimistic:
             return int(self._optimistic["positionMs"])
         return estimated_position_ms(remote, now_ms)
@@ -586,18 +703,38 @@ class ConnectController(QObject):
             return 0
         return int(self._opt("repeat", int(remote.get("repeat") or 0)))
 
+    def remote_autoplay(self) -> bool:
+        remote = self.controlled_device()
+        if not remote:
+            return True
+        return bool(self._opt("autoplay", bool(remote.get("autoplay", True))))
+
+    def remote_source_type(self) -> str:
+        remote = self.controlled_device()
+        if not remote:
+            return ""
+        return str(remote.get("sourceType") or "")
+
+    def remote_source_name(self) -> str:
+        remote = self.controlled_device()
+        if not remote:
+            return ""
+        return str(remote.get("sourceName") or "")
+
     # ── Commands & Transfer ───────────────────────────────────────────────
 
     def _set_optimistic(self, **updates):
         self._optimistic.update(updates)
-        self._optimistic_until = int(time.time() * 1000) + OPTIMISTIC_TTL_MS
+        self._optimistic_until = self._now_ms() + OPTIMISTIC_TTL_MS
 
     def send_remote_action(self, action: str, value=0, track=None, queue=None, queue_index=0,
-                           position_ms=0, playing=True, source_type="", source_name="", target_id=None):
+                           position_ms=0, playing=True, source_type="", source_name="", target_id=None,
+                           from_index=None, to_index=None, queue_offset=None, shuffle=None,
+                           from_video_id="", to_video_id=""):
         target = target_id or self._controlled_device_id
         if not self._active or not target or target == self._device_id:
             return False
-        now_ms = int(time.time() * 1000)
+        now_ms = self._now_ms()
         cmd = {
             "cmdId": uuid.uuid4().hex,
             "fromId": self._device_id,
@@ -612,15 +749,29 @@ class ConnectController(QObject):
             "sourceName": str(source_name or ""),
             "sentAt": now_ms,
         }
+        if from_index is not None:
+            cmd["fromIndex"] = max(0, int(from_index))
+        if to_index is not None:
+            cmd["toIndex"] = max(0, int(to_index))
+        if from_video_id:
+            cmd["fromVideoId"] = str(from_video_id)
+        if to_video_id:
+            cmd["toVideoId"] = str(to_video_id)
+        if queue_offset is not None:
+            cmd["queueOffset"] = max(0, int(queue_offset))
+        if shuffle is not None:
+            cmd["shuffle"] = bool(shuffle)
         if track is not None:
             cmd["track"] = track
         if queue:
-            cmd["queue"] = queue[:MAX_SHARED_QUEUE]
+            cmd["queue"] = [c for c in (compact_queue_payload(it) for it in queue[:MAX_SHARED_QUEUE]) if c]
         patch = {"cmd_" + safe_connect_key(target): json.dumps(cmd, ensure_ascii=False, separators=(",", ":"))}
         if action in ("transfer_here", "play_track"):
             patch["activeDeviceId"] = target
             patch["activeUpdatedAt"] = now_ms
         self._patch_async(patch)
+        if not self._polling:
+            self._poll_timer.start(350)
         return True
 
     def toggle_remote_playback(self):
@@ -664,7 +815,7 @@ class ConnectController(QObject):
         self.send_remote_action("repeat", value=next_val)
         self.stateChanged.emit()
 
-    def play_track_on_remote(self, track: dict, queue: list[dict], index: int, source_type="", source_name="") -> bool:
+    def play_track_on_remote(self, track: dict, queue: list[dict], index: int, source_type="", source_name="", shuffle=None) -> bool:
         remote = self.controlled_device()
         if not remote:
             return False
@@ -675,8 +826,9 @@ class ConnectController(QObject):
             return False
         portable_q = []
         target_index = 0
-        start = max(0, index - 2)
-        for i, row in enumerate((queue or [])[start:start + MAX_SHARED_QUEUE], start=start):
+        q_list = list(queue or [])
+        start = 0 if len(q_list) <= MAX_SHARED_QUEUE else max(0, min(index - 10, max(0, len(q_list) - MAX_SHARED_QUEUE)))
+        for i, row in enumerate(q_list[start:start + MAX_SHARED_QUEUE], start=start):
             item = track_to_connect_payload(row)
             if item and not item.get("localOnly"):
                 if i == index:
@@ -684,17 +836,128 @@ class ConnectController(QObject):
                 portable_q.append(item)
         if not portable_q:
             portable_q = [primary]
-        self._set_optimistic(playing=True, positionMs=0)
+        opt_updates = {
+            "playing": True,
+            "positionMs": 0,
+            "track": connect_payload_to_track(primary),
+            "queue": [connect_payload_to_track(p) for p in portable_q if connect_payload_to_track(p)],
+            "queueIndex": target_index,
+        }
+        if shuffle is not None:
+            opt_updates["shuffle"] = bool(shuffle)
+        self._set_optimistic(**opt_updates)
         self.send_remote_action("play_track", track=primary, queue=portable_q, queue_index=target_index,
-                                position_ms=0, playing=True, source_type=source_type, source_name=source_name)
+                                position_ms=0, playing=True, source_type=source_type, source_name=source_name,
+                                shuffle=shuffle)
         self._sync_ticker()
+        self.stateChanged.emit()
+        return True
+
+    def play_remote_queue_index(self, local_idx: int) -> bool:
+        remote = self.controlled_device()
+        if not remote:
+            return False
+        q = self.remote_queue()
+        if not (0 <= local_idx < len(q)):
+            return True
+        target = q[local_idx]
+        offset = self.remote_queue_offset()
+        payload = track_to_connect_payload(target)
+        self._set_optimistic(queueIndex=local_idx, track=target, playing=True, positionMs=0)
+        self.send_remote_action("play_queue_index", value=offset + local_idx, track=payload,
+                                queue_offset=offset, playing=True)
+        self._sync_ticker()
+        self.stateChanged.emit()
+        return True
+
+    def move_remote_queue(self, from_local: int, to_local: int) -> bool:
+        remote = self.controlled_device()
+        if not remote:
+            return False
+        q = self.remote_queue()
+        if not (0 <= from_local < len(q) and 0 <= to_local < len(q)) or from_local == to_local:
+            return True
+        playing = self.remote_queue_index()
+        moved = q.pop(from_local)
+        q.insert(to_local, moved)
+        if from_local == playing:
+            playing = to_local
+        elif from_local < playing <= to_local:
+            playing -= 1
+        elif to_local <= playing < from_local:
+            playing += 1
+        offset = self.remote_queue_offset()
+        neighbor = q[1] if (to_local == 0 and len(q) > 1) else (q[to_local - 1] if to_local > 0 else {})
+        self._set_optimistic(queue=q, queueIndex=playing)
+        self.send_remote_action("move_queue", from_index=offset + from_local, to_index=offset + to_local,
+                                queue_offset=offset,
+                                from_video_id=extract_video_id(moved),
+                                to_video_id=extract_video_id(neighbor))
+        self.stateChanged.emit()
+        return True
+
+    def remove_remote_queue(self, local_idx: int) -> bool:
+        remote = self.controlled_device()
+        if not remote:
+            return False
+        q = self.remote_queue()
+        playing = self.remote_queue_index()
+        if not (0 <= local_idx < len(q)) or local_idx == playing:
+            return True
+        removed = q.pop(local_idx)
+        if local_idx < playing:
+            playing -= 1
+        offset = self.remote_queue_offset()
+        self._set_optimistic(queue=q, queueIndex=playing)
+        self.send_remote_action("remove_queue", value=offset + local_idx, queue_offset=offset,
+                                track=track_to_connect_payload(removed))
+        self.stateChanged.emit()
+        return True
+
+    def clear_remote_queue(self) -> bool:
+        remote = self.controlled_device()
+        if not remote:
+            return False
+        cur = self.remote_track()
+        self._set_optimistic(queue=[cur] if cur else [], queueIndex=0 if cur else -1)
+        self.send_remote_action("clear_queue")
+        self.stateChanged.emit()
+        return True
+
+    def enqueue_remote(self, track: dict, after_current: bool = False) -> bool:
+        remote = self.controlled_device()
+        if not remote:
+            return False
+        payload = track_to_connect_payload(track)
+        if not payload or payload.get("localOnly"):
+            self._notice_fn(self._tr("Esta canción es solo local y no se puede enviar a otro dispositivo."), kind="info")
+            return True
+        q = self.remote_queue()
+        playing = self.remote_queue_index()
+        item = connect_payload_to_track(payload)
+        if item:
+            if after_current:
+                q.insert(max(0, min(len(q), playing + 1)), item)
+            else:
+                q.append(item)
+            self._set_optimistic(queue=q, queueIndex=playing)
+        self.send_remote_action("enqueue_next" if after_current else "enqueue_end", track=payload)
+        self.stateChanged.emit()
+        return True
+
+    def set_remote_autoplay(self, enabled: bool) -> bool:
+        remote = self.controlled_device()
+        if not remote:
+            return False
+        self._set_optimistic(autoplay=bool(enabled))
+        self.send_remote_action("autoplay", value=1 if enabled else 0)
         self.stateChanged.emit()
         return True
 
     def select_device(self, target_device_id: str, pause_local_fn, start_local_transfer_fn):
         if not target_device_id:
             return
-        now_ms = int(time.time() * 1000)
+        now_ms = self._now_ms()
         if target_device_id == self._device_id:
             prev_remote = self.controlled_device()
             self._controlled_device_id = ""
@@ -716,6 +979,7 @@ class ConnectController(QObject):
                         "playing": was_playing,
                         "sourceType": prev_remote.get("sourceType") or "songs",
                         "sourceName": prev_remote.get("sourceName") or "",
+                        "shuffle": bool(prev_remote.get("shuffle")),
                     })
                     self.publish_local_state(True, True)
             else:
@@ -738,7 +1002,8 @@ class ConnectController(QObject):
                                         queue_index=int(current_remote.get("queueIndex") or 0),
                                         position_ms=pos, playing=True,
                                         source_type=current_remote.get("sourceType") or "",
-                                        source_name=current_remote.get("sourceName") or "")
+                                        source_name=current_remote.get("sourceName") or "",
+                                        shuffle=bool(current_remote.get("shuffle")))
             self._controlled_device_id = target_device_id
             self._optimistic.clear()
             self._sync_ticker()
@@ -763,7 +1028,8 @@ class ConnectController(QObject):
                                         queue_index=int(local.get("queueIndex") or 0),
                                         position_ms=pos, playing=True,
                                         source_type=local.get("sourceType") or "",
-                                        source_name=local.get("sourceName") or "")
+                                        source_name=local.get("sourceName") or "",
+                                        shuffle=bool(local.get("shuffle")))
                 self._controlled_device_id = target_device_id
                 self._set_optimistic(playing=True, positionMs=pos)
                 self.publish_local_state(True, False)

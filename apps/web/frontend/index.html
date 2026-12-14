@@ -10,9 +10,9 @@
   <link rel="icon" type="image/x-icon" href="favicon.ico">
   <link rel="icon" type="image/png" sizes="192x192" href="logo_cube.png">
   <link rel="apple-touch-icon" href="logo_cube.png">
-  <link rel="stylesheet" href="style.css?build=2.4.19">
-  <link rel="stylesheet" href="experience.css?build=2.4.19">
-  <link rel="stylesheet" href="pages.css?build=2.4.19">
+  <link rel="stylesheet" href="style.css?build=2.5.0">
+  <link rel="stylesheet" href="experience.css?build=2.5.0">
+  <link rel="stylesheet" href="pages.css?build=2.5.0">
 </head>
 <body>
   <!-- Pantalla de Login (Exacta a Desktop Main.qml:800-810) -->
@@ -49,10 +49,20 @@
         <p class="login-footer-hint">Las descargas permanecen únicamente en este dispositivo.</p>
       </div>
 
-      <div class="qr-login-panel" id="qr-login-panel" hidden>
-        <p class="qr-login-hint">Escanea el código con la cámara y apruébalo en MusicBox.</p>
-        <div class="qr-login-frame"><img id="qr-login-image" alt="" draggable="false"></div>
-        <p class="qr-login-code" id="qr-login-code"></p>
+      <div class="login-divider" aria-hidden="true"></div>
+
+      <div class="qr-login-panel" id="qr-login-panel">
+        <h2 class="qr-login-title">Inicia sesión con tu teléfono</h2>
+        <p class="qr-login-hint">Escanea el código desde MusicBox en tu celular para entrar al instante.</p>
+        <div class="qr-login-frame loading" id="qr-login-frame">
+          <div class="qr-login-skeleton" id="qr-login-skeleton" aria-hidden="true"></div>
+          <img id="qr-login-image" alt="Código QR de inicio de sesión" draggable="false">
+          <div class="qr-expired-overlay" id="qr-expired-overlay" hidden>
+            <button class="qr-refresh-btn" id="qr-refresh-btn" type="button">Actualizar código</button>
+          </div>
+        </div>
+        <p class="qr-login-code" id="qr-login-code">&nbsp;</p>
+        <p class="qr-login-countdown" id="qr-login-countdown" aria-live="off"></p>
         <p class="qr-login-status" id="qr-login-status" role="status" aria-live="polite"></p>
         <button class="qr-cancel" id="qr-login-cancel" type="button">Cancelar</button>
       </div>
@@ -100,8 +110,15 @@
         </button>
       </nav>
 
-      <!-- Espaciador: empuja Perfil y Configuración al final del panel, justo encima del reproductor -->
-      <div style="flex:1;"></div>
+      <!-- Acceso rápido a playlists más reproducidas (estilo YouTube Music, expandido y colapsado) -->
+      <div class="sidebar-playlists-section" id="sidebar-playlists-section">
+        <div class="sidebar-divider" aria-hidden="true"></div>
+        <button type="button" class="sidebar-new-playlist-btn" id="sidebar-new-playlist-btn" title="Nueva playlist">
+          <img src="icons/plus.svg" class="sidebar-new-playlist-icon" alt="">
+          <span class="sidebar-new-playlist-label">Nueva playlist</span>
+        </button>
+        <div class="sidebar-playlists-list" id="sidebar-playlists-list" aria-label="Playlists"></div>
+      </div>
 
       <div class="sidebar-footer-clean">
         <button class="account-btn" id="settings-btn" title="Configuración" aria-label="Configuración">
@@ -159,6 +176,7 @@
 
   <!-- Barra de Reproductor Inferior Fija (Exacta al estilo Desktop y amada por el usuario) -->
   <footer class="player-bar" id="bottom-player">
+    <div class="side-player-resizer" id="side-player-resizer" role="separator" aria-orientation="vertical" aria-label="Cambiar tamaño del reproductor" title="Arrastra para ajustar el ancho (doble clic para restablecer)" tabindex="0"></div>
     <div class="player-left">
       <div class="player-source" id="player-source" hidden><span class="player-source-label">Reproduciendo desde</span><strong class="player-source-value"><span id="player-source-kind"></span><span id="player-source-name"></span></strong></div>
       <div class="now-playing-cover-wrap">
@@ -173,11 +191,9 @@
           <div class="now-playing-title" id="player-title">MusicBox Web</div>
         </div>
         <div class="now-playing-subrow">
-          <button type="button" class="connect-active-badge" id="connect-active-badge" hidden title="Cambiar dispositivo">
-            <img src="icons/device_desktop.svg" id="connect-badge-icon" alt="">
-            <span id="connect-badge-name"></span>
-          </button>
-          <div class="now-playing-artist" id="player-artist">Selecciona una canción para escuchar</div>
+          <div class="marquee-wrap">
+            <div class="now-playing-artist" id="player-artist">Selecciona una canción para escuchar</div>
+          </div>
         </div>
       </div>
       <button class="icon-btn" id="player-fav-btn" title="Favorito">
@@ -230,6 +246,10 @@
       </button>
       <button class="control-btn" id="queue-toggle-btn" title="Cola">
         <img src="icons/queue.svg" class="nav-icon" alt="Cola">
+      </button>
+      <button type="button" class="connect-active-badge" id="connect-active-badge" hidden title="Cambiar dispositivo">
+        <img src="icons/device_desktop.svg" id="connect-badge-icon" alt="">
+        <span id="connect-badge-name"></span>
       </button>
       <button class="control-btn connect-btn" id="connect-toggle-btn" title="Dispositivos">
         <img src="icons/devices.svg" id="connect-toggle-icon" class="nav-icon" alt="Dispositivos">
@@ -375,7 +395,7 @@
           <div class="settings-row">
             <div class="settings-info-text">
               <div class="setting-name" style="font-size:18px;">MusicBox</div>
-              <div class="setting-desc">Versión 2.4.19 Web</div>
+              <div class="setting-desc">Versión 2.5.0 Web</div>
             </div>
             <div class="badge-uptodate">
               <span class="badge-dot"></span>
@@ -496,20 +516,20 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
   <script src="runtime-config.js"></script>
-  <script src="images.js?build=2.4.19"></script>
-  <script src="core.js?build=2.4.19"></script>
-  <script src="ytmedia.js?build=2.4.19"></script>
-  <script src="app.js?build=2.4.19"></script>
-  <script src="stats.js?build=2.4.19"></script>
-  <script src="parity.js?build=2.4.19"></script>
-  <script src="i18n.js?build=2.4.19"></script>
-  <script src="experience.js?build=2.4.19"></script>
-  <script src="account.js?build=2.4.19"></script>
-  <script src="connect.js?build=2.4.19"></script>
-  <script src="mixbar.js?build=2.4.19"></script>
-  <script src="session.js?build=2.4.19"></script>
-  <script src="pages.js?build=2.4.19"></script>
-  <script src="selects.js?build=2.4.19"></script>
-  <script src="motion.js?build=2.4.19"></script>
+  <script src="images.js?build=2.5.0"></script>
+  <script src="core.js?build=2.5.0"></script>
+  <script src="ytmedia.js?build=2.5.0"></script>
+  <script src="app.js?build=2.5.0"></script>
+  <script src="stats.js?build=2.5.0"></script>
+  <script src="parity.js?build=2.5.0"></script>
+  <script src="i18n.js?build=2.5.0"></script>
+  <script src="experience.js?build=2.5.0"></script>
+  <script src="account.js?build=2.5.0"></script>
+  <script src="connect.js?build=2.5.0"></script>
+  <script src="mixbar.js?build=2.5.0"></script>
+  <script src="session.js?build=2.5.0"></script>
+  <script src="pages.js?build=2.5.0"></script>
+  <script src="selects.js?build=2.5.0"></script>
+  <script src="motion.js?build=2.5.0"></script>
 </body>
 </html>

@@ -109,8 +109,9 @@ Item {
         var span = Math.max(.0001, viewEnd - viewStart)
         var count = barCount()
         var state = { col: Math.floor((progressFraction() - viewStart) / span * count + .5), zoom: zoom, alpha: waveAlpha,
-                      zone: zoneShown, width: width, height: height, mixing: mixing, ink: ink.toString(),
-                      accent: accent.toString(), tail: signature(wave && wave.tail), head: signature(nextWave && nextWave.head) }
+                      zone: zoneShown, endMs: Math.round(endMs), duration: Math.round(duration), width: width, height: height,
+                      mixing: mixing, ink: ink.toString(), accent: accent.toString(),
+                      tail: signature(wave && wave.tail), head: signature(nextWave && nextWave.head) }
         var last = painted, changed = morph < 1
         for (var key in state) if (state[key] !== last[key]) changed = true
         if (changed) painted = state

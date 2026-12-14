@@ -171,4 +171,18 @@ public class LinkApprovalTest {
     @Test public void the_default_endpoint_is_the_production_one() {
         assertEquals("https://openmusicbox.duckdns.org/api/auth/link/approve", LinkApproval.approveUrl());
     }
+
+    @Test public void approve_url_honors_official_and_lan_qr_hosts_but_rejects_untrusted_domains() {
+        assertEquals("https://openmusicbox.duckdns.org/api/auth/link/approve",
+                LinkApproval.approveUrlFrom("https://openmusicbox.duckdns.org/link/?c=ABC123"));
+        assertEquals("http://192.168.1.50:8015/api/auth/link/approve",
+                LinkApproval.approveUrlFrom("http://192.168.1.50:8015/link/?c=ABC123"));
+        assertEquals("http://10.0.0.5:8005/api/auth/link/approve",
+                LinkApproval.approveUrlFrom("http://10.0.0.5:8005/link/?c=ABC123"));
+        // Dominio ajeno o código suelto: siempre vuelve al servidor oficial por seguridad.
+        assertEquals("https://openmusicbox.duckdns.org/api/auth/link/approve",
+                LinkApproval.approveUrlFrom("https://evil.example/link/?c=ABC123"));
+        assertEquals("https://openmusicbox.duckdns.org/api/auth/link/approve",
+                LinkApproval.approveUrlFrom("ABC123"));
+    }
 }

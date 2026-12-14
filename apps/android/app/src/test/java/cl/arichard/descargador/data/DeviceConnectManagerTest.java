@@ -64,7 +64,7 @@ public class DeviceConnectManagerTest {
                 .put("name", "Old Phone")
                 .put("platform", "Android")
                 .put("online", true)
-                .put("heartbeatAt", now - 200_000);
+                .put("heartbeatAt", now - 360_000);
         JSONObject offline = new JSONObject()
                 .put("id", "off-pc")
                 .put("name", "Closed PC")
@@ -107,8 +107,8 @@ public class DeviceConnectManagerTest {
                 .put("name", "Chrome")
                 .put("platform", "Web")
                 .put("online", true)
-                .put("heartbeatAt", now - 90_000).toString());
-        assertEquals("Un equipo en reposo sigue conectado", 1,
+                .put("heartbeatAt", now - 180_000).toString());
+        assertEquals("Un equipo en reposo sigue conectado hasta 5 minutos", 1,
                 DeviceConnectManager.parseConnectDocument(fields, "android-1", now).onlineDevices.size());
 
         fields.put("dev_web-1", new JSONObject()
@@ -116,8 +116,8 @@ public class DeviceConnectManagerTest {
                 .put("name", "Chrome")
                 .put("platform", "Web")
                 .put("online", true)
-                .put("heartbeatAt", now - 150_000).toString());
-        assertEquals("Sin latido durante dos minutos y medio, ya no está", 0,
+                .put("heartbeatAt", now - 360_000).toString());
+        assertEquals("Sin latido durante más de cinco minutos, ya no está", 0,
                 DeviceConnectManager.parseConnectDocument(fields, "android-1", now).onlineDevices.size());
     }
 
@@ -130,7 +130,7 @@ public class DeviceConnectManagerTest {
         assertFalse(DeviceConnectManager.shouldExecuteCommand(fresh, "pc-1", "", now));
 
         DeviceConnectManager.Command stale = new DeviceConnectManager.Command(
-                "c2", "pc-1", "PC", "windows", "play", 0, null, null, 0, 0, true, "", "", now - 60_000);
+                "c2", "pc-1", "PC", "windows", "play", 0, null, null, 0, 0, true, "", "", now - 90_000);
         assertFalse(DeviceConnectManager.shouldExecuteCommand(stale, "android-1", "", now));
     }
 
@@ -165,5 +165,61 @@ public class DeviceConnectManagerTest {
         assertNotNull(nowPlaying.findViewById(R.id.btnNowPlayingDevicePill));
         assertNotNull(nowPlaying.findViewById(R.id.imgNowPlayingDeviceIcon));
         assertNotNull(nowPlaying.findViewById(R.id.txtNowPlayingDeviceLabel));
+    }
+
+    @Test public void parsesV2QueueOffsetTotalAutoplayAndExtendedCommands() throws Exception {
+        long now = 1_796_432_100_000L;
+        JSONArray queue = new JSONArray()
+                .put(new JSONObject().put("videoId", "aaaaaaaaaaa").put("title", "Song A").put("artist", "Art A"))
+                .put(new JSONObject().put("videoId", "bbbbbbbbbbb").put("title", "Song B").put("artist", "Art B"));
+        JSONObject pc = new JSONObject()
+                .put("id", "pc-win-1")
+                .put("name", "PC-Agustin")
+                .put("platform", "Windows")
+                .put("online", true)
+                .put("active", true)
+                .put("playing", true)
+                .put("autoplay", false)
+                .put("sourceType", "playlist")
+                .put("sourceName", "driving")
+                .put("queue", queue)
+                .put("queueIndex", 1)
+                .put("queueOffset", 12)
+                .put("queueTotal", 186)
+                .put("updatedAt", now - 1_000)
+                .put("heartbeatAt", now - 1_000)
+                .put("track", queue.getJSONObject(1));
+        JSONObject moveCmd = new JSONObject()
+                .put("cmdId", "cmd-move-1")
+                .put("fromId", "web-1")
+                .put("fromName", "Chrome")
+                .put("fromPlatform", "web")
+                .put("action", "move_queue")
+                .put("fromIndex", 13)
+                .put("toIndex", 12)
+                .put("queueOffset", 12)
+                .put("shuffle", true)
+                .put("sentAt", now - 500);
+        Map<String, Object> fields = new HashMap<>();
+        fields.put("activeDeviceId", "pc-win-1");
+        fields.put("dev_pc-win-1", pc.toString());
+        fields.put("cmd_android-1", moveCmd.toString());
+
+        DeviceConnectManager.ConnectSnapshot snap =
+                DeviceConnectManager.parseConnectDocument(fields, "android-1", now);
+        assertEquals(1, snap.onlineDevices.size());
+        DeviceConnectManager.DeviceState dev = snap.onlineDevices.get(0);
+        assertFalse(dev.autoplay);
+        assertEquals("playlist", dev.sourceType);
+        assertEquals("driving", dev.sourceName);
+        assertEquals(12, dev.queueOffset);
+        assertEquals(186, dev.queueTotal);
+        assertEquals(2, dev.queue.size());
+        assertNotNull(snap.pendingCommand);
+        assertEquals("move_queue", snap.pendingCommand.action);
+        assertEquals(13, snap.pendingCommand.fromIndex);
+        assertEquals(12, snap.pendingCommand.toIndex);
+        assertEquals(12, snap.pendingCommand.queueOffset);
+        assertEquals(Boolean.TRUE, snap.pendingCommand.shuffle);
     }
 }

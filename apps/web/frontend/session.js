@@ -28,8 +28,12 @@
       const position = track ? currentPosition() : 0;
       // Mientras la canción restaurada aún no se ha cargado, se conserva el minuto guardado en vez de pisarlo con 0.
       const keepSaved = resume && track && resume.id === track.id && position === 0 && previous?.track?.id === track.id;
+      const src = (typeof playbackSource !== 'undefined' && playbackSource)
+        ? { id: playbackSource.id, name: playbackSource.name, kind: playbackSource.kind || 'playlist' }
+        : null;
       localStorage.setItem(KEY, JSON.stringify({
-        track: slim(track), queue: state.queue.slice(0, 150).map(slim), index: state.queueIndex,
+        track: slim(track), queue: state.queue.slice(0, 500).map(slim), index: state.queueIndex,
+        source: src,
         position: keepSaved ? previous.position : position, view, scroll: main ? main.scrollTop : 0, savedAt: Date.now()
       }));
     } catch {}
@@ -55,6 +59,7 @@
       if (!state.queue.some((t) => t.id === saved.track.id)) state.queue.unshift(saved.track);
       state.queueIndex = Math.max(0, state.queue.findIndex((t) => t.id === saved.track.id));
       state.currentTrack = state.queue[state.queueIndex];
+      if (saved.source && typeof playbackSource !== 'undefined') playbackSource = saved.source;
       resume = { id: saved.track.id, position: saved.position || 0 };
       updatePlayerBarUI(state.currentTrack);
       if (typeof updateMediaSessionMetadata === 'function') updateMediaSessionMetadata(state.currentTrack);

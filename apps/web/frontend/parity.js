@@ -136,7 +136,11 @@ async function confirmAction(title, description) {
 const QUEUE_GRIP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M9 6.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm9-11a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z"/></svg>';
 let queueDrag = null;
 
-function moveQueue(from, to, focusGrip = false) {
+function moveQueue(from, to, focusGrip = false, forceLocal = false) {
+  if (!forceLocal && window.MusicBoxConnect?.handleRemoteMoveQueue?.(from, to)) {
+    if (focusGrip) document.querySelectorAll('#queue-body .queue-grip')[to]?.focus({ preventScroll: true });
+    return;
+  }
   if (from < 0 || from >= state.queue.length || to < 0 || to >= state.queue.length || from === to) return;
   const playing = state.queueIndex;
   const [item] = state.queue.splice(from, 1);
@@ -232,25 +236,35 @@ function finishQueueDrag(cancelled) {
 renderQueue = function () {
   const list = document.getElementById('queue-body');
   if (queueDrag) finishQueueDrag(true);
+  if (typeof renderSideQueue === 'function') renderSideQueue();
   if (!list || !state.queueOpen) return;
   list.replaceChildren();
-  if (!state.queue.length) { list.textContent = 'La cola está vacía'; return; }
+  const connect = window.MusicBoxConnect;
+  const remoteMode = Boolean(connect?.isControllingRemote?.());
+  const displayQueue = remoteMode ? connect.getDisplayQueue() : state.queue;
+  const displayQueueIndex = remoteMode ? connect.getDisplayQueueIndex() : state.queueIndex;
+  if (!displayQueue.length) { list.textContent = 'La cola está vacía'; return; }
   const fragment = document.createDocumentFragment();
-  state.queue.forEach((track, index) => {
+  displayQueue.forEach((track, index) => {
     const row = document.createElement('div');
-    row.className = `row-item queue-row ${index === state.queueIndex ? 'playing' : ''}`;
-    const play = actionButton(`Reproducir ${track.title}`, '', () => { state.queueIndex = index; playTrack(track, true); }, 'queue-track');
+    row.className = `row-item queue-row ${index === displayQueueIndex ? 'playing' : ''}`;
+    const play = actionButton(`Reproducir ${track.title}`, '', () => {
+      if (remoteMode && connect?.handleRemotePlayQueueIndex?.(index)) return;
+      state.queueIndex = index;
+      playTrack(track, true);
+    }, 'queue-track');
     play.innerHTML = `<img src="${escapeHTML(track.thumbnail || 'logo_complete.png')}" alt="" draggable="false"><span><strong>${escapeHTML(track.title)}</strong><small>${escapeHTML(track.artist || '')}</small></span>`;
     const controls = document.createElement('div');
     controls.className = 'row-actions queue-actions';
     const remove = actionButton('Quitar de la cola', 'close', () => {
-      if (index === state.queueIndex) return;
+      if (index === displayQueueIndex) return;
+      if (remoteMode && connect?.handleRemoteRemoveQueue?.(index)) return;
       state.queue.splice(index, 1);
       if (index < state.queueIndex) state.queueIndex--;
       renderQueue();
       window.MusicBoxConnect?.schedulePublish?.(400);
     });
-    remove.disabled = index === state.queueIndex;
+    remove.disabled = index === displayQueueIndex;
     const grip = document.createElement('button');
     grip.type = 'button';
     grip.className = 'queue-grip';
@@ -482,16 +496,22 @@ document.addEventListener('DOMContentLoaded', () => {
     actionButton('MP4', '', () => setInlineVideo(true), 'pill-btn-sm'),
     actionButton('Letra', '', () => document.getElementById('lyrics-toggle-btn').click(), 'pill-btn-sm'));
   mobileHeader.append(modes, actionButton('Favorito', 'heart', () => document.getElementById('player-fav-btn').click(), 'icon-btn mobile-player-action'),
-    actionButton('Más opciones', 'more', e => { if (state.currentTrack) openTrackContextMenu(e, state.currentTrack); }, 'icon-btn more-btn mobile-player-action'));
+    actionButton('Más opciones', 'more', e => {
+      const active = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+      if (active) openTrackContextMenu(e, active);
+    }, 'icon-btn more-btn mobile-player-action'));
   document.getElementById('bottom-player').prepend(mobileHeader);
   const modeButtons = [...modes.children];
   let modeTrack = null;
   let modeLyricsReady = false;
   let updateModes = () => {
-    const track = state.currentTrack;
-    const noClip = !!track && videoClips.get(track.id) === false;
+    const track = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+    const remoteMode = Boolean(window.MusicBoxConnect?.isControllingRemote?.());
+    const noClip = remoteMode || (!!track && videoClips.get(track.id) === false);
     const toggle = document.getElementById('video-toggle-btn');
     if (toggle) toggle.hidden = noClip;
+    const lyricsBtn = document.getElementById('lyrics-toggle-btn');
+    if (lyricsBtn) lyricsBtn.hidden = !(!!track && modeLyricsReady);
     const available = [true, !!track && !noClip && (!track.id.startsWith('local:') || audio.videoWidth > 0),
       !!track && modeLyricsReady];
     // Los chips aparecen al instante con su animación, pero solo se ocultan si la ausencia se mantiene: así no parpadean al cambiar de canción.
@@ -511,7 +531,16 @@ document.addEventListener('DOMContentLoaded', () => {
   updatePlayerBarUI = function(track) {
     const changed = modeTrack !== track?.id;
     priorPlayerUI(track);
-    if (changed) { modeTrack = track?.id; modeLyricsReady = false; }
+    if (changed) {
+      modeTrack = track?.id;
+      modeLyricsReady = false;
+      const drawer = document.getElementById('lyrics-drawer');
+      const btn = document.getElementById('lyrics-toggle-btn');
+      if (drawer) drawer.classList.remove('open');
+      if (btn) { btn.classList.remove('active'); btn.hidden = true; }
+      document.body.classList.remove('lyrics-open');
+      window.syncSideDrawerState?.();
+    }
     updateModes();
   };
   const priorRenderLyrics = renderLyrics;
@@ -527,8 +556,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const drawer = document.getElementById('lyrics-drawer');
     const btn = document.getElementById('lyrics-toggle-btn');
     if (drawer) drawer.classList.toggle('open', !!state.lyricsOpen && modeLyricsReady);
-    if (btn) btn.classList.toggle('active', !!state.lyricsOpen && modeLyricsReady);
+    if (btn) {
+      btn.hidden = !modeLyricsReady;
+      btn.classList.toggle('active', !!state.lyricsOpen && modeLyricsReady);
+    }
     document.body.classList.toggle('lyrics-open', !!state.lyricsOpen && modeLyricsReady);
+    window.syncSideDrawerState?.();
     updateModes();
   };
   audio.addEventListener('loadedmetadata', () => updateModes());
@@ -546,13 +579,17 @@ document.addEventListener('DOMContentLoaded', () => {
   updateModes = () => { afterModes(); paintModes(); };
   paintModes();
   document.querySelector('.now-playing-cover-wrap').tabIndex = 0;
-  const openPlayer = () => { if (matchMedia('(max-width:680px), (pointer:coarse) and (max-height:600px)').matches && state.currentTrack) document.body.classList.add('player-expanded'); };
+  const openPlayer = () => {
+    const active = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+    if (matchMedia('(max-width:680px), (pointer:coarse) and (max-height:600px)').matches && active) document.body.classList.add('player-expanded');
+  };
   document.querySelector('.player-left').addEventListener('click', e => { if (!e.target.closest('button,.player-source')) openPlayer(); });
   document.querySelector('.now-playing-cover-wrap').addEventListener('keydown', e => { if (e.key === 'Enter') openPlayer(); });
   const miniQueue = actionButton('Abrir cola', 'queue', () => document.getElementById('queue-toggle-btn').click(), 'control-btn mini-queue');
   document.querySelector('.player-controls').insertBefore(miniQueue, document.getElementById('next-btn'));
   const miniMore = actionButton('Más opciones', 'more', e => {
-    if (state.currentTrack) openTrackContextMenu(e, state.currentTrack);
+    const active = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+    if (active) openTrackContextMenu(e, active);
   }, 'control-btn mini-more more-btn');
   document.querySelector('.player-controls').append(miniMore);
   let lastCompactNav = null;
@@ -562,7 +599,8 @@ document.addEventListener('DOMContentLoaded', () => {
       lastCompactNav = compact;
       nav.querySelector('.nav-label').textContent = compact ? 'Música' : 'Mi música';
     }
-    document.body.classList.toggle('has-track', !!state.currentTrack);
+    const active = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+    document.body.classList.toggle('has-track', !!active);
     if (!document.body.classList.contains('player-expanded')) document.body.classList.remove('cover-zoom');
     const main = document.getElementById('main-content');
     const accountButton = main.querySelector('.mobile-account');

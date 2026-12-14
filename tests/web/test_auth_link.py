@@ -145,6 +145,30 @@ class WiredAppTests(unittest.TestCase):
                                      json={"code": code,
                                            "poll_token": started.json()["poll_token"]}).json()["state"])
 
+    def test_tickets_are_shared_across_multiple_worker_processes(self):
+        import json
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        backend_dir = str(Path(__file__).resolve().parents[2] / "apps" / "web" / "backend")
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ)
+            env["PYTHONPATH"] = backend_dir
+            env["MUSICBOX_AUTH_LINK_DB"] = str(Path(directory) / "workers.sqlite3")
+            run = lambda snippet: json.loads(subprocess.check_output([sys.executable, "-c", snippet], env=env).decode("utf-8"))
+            ticket = run("import json, auth_link; print(json.dumps(auth_link.start()))")
+            code = ticket["code"]
+            token = ticket["poll_token"]
+            self.assertEqual("pending", run(f"import json, auth_link; print(json.dumps(auth_link.poll({code!r}, {token!r})))")["state"])
+            fake_id = "x" * 60
+            self.assertTrue(run(f"import json, auth_link; print(json.dumps(auth_link.approve({code!r}, {{'google_id_token': {fake_id!r}}})))")["ok"])
+            approved = run(f"import json, auth_link; print(json.dumps(auth_link.poll({code!r}, {token!r})))")
+            self.assertEqual("approved", approved["state"])
+            self.assertEqual(fake_id, approved["session"]["google_id_token"])
+            self.assertEqual("expired", run(f"import json, auth_link; print(json.dumps(auth_link.poll({code!r}, {token!r})))")["state"])
+
 
 if __name__ == "__main__":
     unittest.main()

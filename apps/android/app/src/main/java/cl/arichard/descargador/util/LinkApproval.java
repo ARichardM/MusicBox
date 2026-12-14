@@ -33,6 +33,49 @@ public final class LinkApproval {
         return API_BASE + "/api/auth/link/approve";
     }
 
+    /**
+     * Resuelve el endpoint de aprobación a partir del contenido del QR: permite el servidor oficial
+     * (HTTPS) y servidores locales en red privada (LAN) para pruebas, y rechaza dominios ajenos
+     * para no enviar nunca un token de Google a un tercero.
+     */
+    public static String approveUrlFrom(String scanned) {
+        if (scanned == null) return approveUrl();
+        String text = scanned.trim();
+        if (!text.startsWith("http://") && !text.startsWith("https://")) return approveUrl();
+        try {
+            URL parsed = new URL(text);
+            String scheme = parsed.getProtocol().toLowerCase(Locale.ROOT);
+            String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(Locale.ROOT);
+            int port = parsed.getPort();
+            boolean official = "https".equals(scheme) && "openmusicbox.duckdns.org".equals(host);
+            boolean lan = ("http".equals(scheme) || "https".equals(scheme)) && isPrivateHost(host);
+            if (!official && !lan) return approveUrl();
+            String portPart = (port > 0 && !("https".equals(scheme) && port == 443) && !("http".equals(scheme) && port == 80))
+                    ? ":" + port : "";
+            return scheme + "://" + host + portPart + "/api/auth/link/approve";
+        } catch (Exception ignored) {
+            return approveUrl();
+        }
+    }
+
+    private static boolean isPrivateHost(String host) {
+        if (host.isEmpty()) return false;
+        if ("localhost".equals(host) || "127.0.0.1".equals(host)) return true;
+        if (host.startsWith("192.168.") || host.startsWith("10.")) return true;
+        if (host.startsWith("172.")) {
+            String[] parts = host.split("\\.");
+            if (parts.length == 4) {
+                try {
+                    int second = Integer.parseInt(parts[1]);
+                    return second >= 16 && second <= 31;
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Cuerpo JSON del permiso; se escribe a mano para no depender del JSON de Android en las pruebas. */
     public static String payload(String code, String googleIdToken, String uid, String email, String name) {
         return "{\"code\":" + quote(code)

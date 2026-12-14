@@ -1,7 +1,9 @@
 package cl.arichard.descargador;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.util.Log;
 import android.view.View;
 import android.widget.FrameLayout;
 import androidx.activity.result.ActivityResultLauncher;
@@ -13,6 +15,7 @@ import androidx.credentials.CredentialManagerCallback;
 import androidx.credentials.CustomCredential;
 import androidx.credentials.GetCredentialRequest;
 import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
 import androidx.credentials.exceptions.GetCredentialException;
 import androidx.credentials.exceptions.NoCredentialException;
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
@@ -53,7 +56,20 @@ public class LinkScanActivity extends AppearanceActivity {
             }
             onScanned(contents);
         });
-        if (state == null) startScanner();
+        if (state == null) {
+            String deepLink = deepLinkFrom(getIntent());
+            if (!deepLink.isEmpty()) {
+                onScanned(deepLink);
+            } else {
+                startScanner();
+            }
+        }
+    }
+
+    private static String deepLinkFrom(Intent intent) {
+        if (intent == null) return "";
+        String data = intent.getDataString();
+        return data != null && !LinkApproval.codeFrom(data).isEmpty() ? data : "";
     }
 
     private void startScanner() {
@@ -73,22 +89,23 @@ public class LinkScanActivity extends AppearanceActivity {
             leaveSoon(2000);
             return;
         }
+        String targetUrl = LinkApproval.approveUrlFrom(contents);
         new MaterialAlertDialogBuilder(this)
                 .setTitle(Tr.t("¿Autorizar el inicio de sesión?"))
                 .setMessage(Tr.t("El otro equipo entrará con tu cuenta. Si no fuiste tú, cancela.")
                         + "\n\n" + Tr.t("Código") + ": " + code)
                 .setCancelable(false)
                 .setNegativeButton(Tr.t("Cancelar"), (dialog, which) -> finish())
-                .setPositiveButton(Tr.t("Autorizar"), (dialog, which) -> askGooglePermission(code))
+                .setPositiveButton(Tr.t("Autorizar"), (dialog, which) -> askGooglePermission(code, targetUrl, true))
                 .show();
     }
 
     /** Pide un permiso de Google recién concedido; es lo único que viaja al otro equipo. */
-    private void askGooglePermission(String code) {
+    private void askGooglePermission(String code, String targetUrl, boolean authorizedOnly) {
         GetGoogleIdOption option = new GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(true)
+                .setFilterByAuthorizedAccounts(authorizedOnly)
                 .setServerClientId(getString(R.string.default_web_client_id))
-                .setAutoSelectEnabled(true)
+                .setAutoSelectEnabled(authorizedOnly)
                 .build();
         GetCredentialRequest request = new GetCredentialRequest.Builder().addCredentialOption(option).build();
         CredentialManager.create(this).getCredentialAsync(this, request, new CancellationSignal(),
@@ -101,10 +118,20 @@ public class LinkScanActivity extends AppearanceActivity {
                             leaveSoon(2400);
                             return;
                         }
-                        sendPermission(code, google);
+                        sendPermission(code, targetUrl, google);
                     }
 
                     @Override public void onError(@NonNull GetCredentialException error) {
+                        if (error instanceof NoCredentialException && authorizedOnly) {
+                            // Si Credential Manager no recuerda una cuenta autorizada, muestra el selector completo.
+                            askGooglePermission(code, targetUrl, false);
+                            return;
+                        }
+                        if (error instanceof GetCredentialCancellationException) {
+                            finish();
+                            return;
+                        }
+                        Log.e("LinkScanActivity", "Google credential error (" + error.getType() + "): " + error.getMessage(), error);
                         if (error instanceof NoCredentialException) {
                             AppNotice.error(anchor, Tr.t("No hay una cuenta de Google disponible en este dispositivo."));
                         } else {
@@ -127,7 +154,7 @@ public class LinkScanActivity extends AppearanceActivity {
         }
     }
 
-    private void sendPermission(String code, GoogleIdTokenCredential google) {
+    private void sendPermission(String code, String targetUrl, GoogleIdTokenCredential google) {
         FirebaseUser user = currentUser();
         String uid = user != null && user.getUid() != null ? user.getUid() : google.getId();
         String email = user != null && user.getEmail() != null ? user.getEmail() : "";
@@ -138,14 +165,16 @@ public class LinkScanActivity extends AppearanceActivity {
             String message;
             boolean ok = true;
             try {
-                LinkApproval.approve(LinkApproval.approveUrl(), body, 15000);
+                LinkApproval.approve(targetUrl, body, 15000);
                 message = Tr.t("Listo, ese equipo ya puede entrar.");
             } catch (LinkApproval.Failure failure) {
+                Log.e("LinkScanActivity", "Link approve failed (" + failure.status + "): " + failure.getMessage());
                 ok = false;
                 message = failure.isExpired()
                         ? Tr.t("El código caducó o ya se usó. Genera uno nuevo en ese equipo.")
                         : Tr.t("No se pudo autorizar. Revisa tu conexión.");
             } catch (Exception error) {
+                Log.e("LinkScanActivity", "Link approve error: " + error.getMessage(), error);
                 ok = false;
                 message = Tr.t("No se pudo autorizar. Revisa tu conexión.");
             }

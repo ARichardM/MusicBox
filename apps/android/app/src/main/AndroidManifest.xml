@@ -66,7 +66,15 @@
             android:theme="@style/Theme.MusicBox.NowPlaying" />
 
         <activity android:name=".SettingsActivity" android:screenOrientation="fullUser" />
-        <activity android:name=".LinkScanActivity" android:exported="false" android:screenOrientation="fullUser" />
+        <activity android:name=".LinkScanActivity" android:exported="true" android:screenOrientation="fullUser">
+            <!-- Escanear el QR con la cámara del teléfono permite abrir MusicBox directamente para aprobar. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="openmusicbox.duckdns.org" android:pathPrefix="/link" />
+            </intent-filter>
+        </activity>
         <activity android:name=".StatisticsActivity" android:screenOrientation="fullUser" />
 
         <activity android:name=".DownloaderActivity" android:exported="true" android:screenOrientation="fullUser" android:windowSoftInputMode="adjustResize">

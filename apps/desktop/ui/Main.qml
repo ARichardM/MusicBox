@@ -22,7 +22,11 @@ ApplicationWindow {
  property string pendingCollectionName:""
  property bool synchronizingLibrarySearch:false
  property bool collectionToolsHidden:false
- onExpandedChanged:{if(expanded){if(lyricsDrawer.opened)lyricsDrawer.close();musicbox.lyrics.setOpen(musicbox.lyricsShown)}else musicbox.lyrics.setOpen(lyricsDrawer.opened)}
+ property bool sideLyricsOpen:false
+ property bool sideQueueOpen:false
+ property int sidePlayerDragWidth:-1
+ onExpandedChanged:{if(expanded){if(lyricsDrawer.opened)lyricsDrawer.close();if(queueDrawer.opened)queueDrawer.close();musicbox.lyrics.setOpen(musicbox.lyricsShown)}else musicbox.lyrics.setOpen(w.sideLayout?w.sideLyricsOpen:lyricsDrawer.opened)}
+ function toggleQueuePanel(){if(w.sideLayout&&!w.expanded){w.sideQueueOpen=!w.sideQueueOpen;if(w.sideQueueOpen){w.sideLyricsOpen=false;musicbox.lyrics.setOpen(false)}}else{if(queueDrawer.opened)queueDrawer.close();else queueDrawer.open()}}
 
  Menu {
   id: playlistActionsMenu
@@ -174,8 +178,8 @@ ApplicationWindow {
  component CenterButton:Button{property color highlightedTextColor:Mb.Theme.accentText;implicitHeight:44;topPadding:0;bottomPadding:0;topInset:0;bottomInset:0;leftInset:0;rightInset:0;hoverEnabled:true;contentItem:Text{text:parent.text;color:parent.enabled?(parent.highlighted?parent.highlightedTextColor:w.fg):w.muted;font:parent.font;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}}
  component CenterCombo:ComboBox{implicitHeight:44;topPadding:0;bottomPadding:0;contentItem:Text{leftPadding:12;rightPadding:28;text:parent.displayText;color:parent.enabled?w.fg:w.muted;font:parent.font;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}}
  component SolidBar:ScrollBar{policy:ScrollBar.AlwaysOn;implicitWidth:12;padding:2;minimumSize:.08;contentItem:Rectangle{implicitWidth:8;radius:4;color:parent.pressed?w.accent:(parent.hovered?(musicbox.darkMode?Mb.Theme.adaptiveColor("#74747C"):Mb.Theme.adaptiveColor("#77777F")):(musicbox.darkMode?Mb.Theme.adaptiveColor("#4A4A50"):Mb.Theme.adaptiveColor("#AEAEB4")));Behavior on color{ColorAnimation{duration:120}}}background:Rectangle{implicitWidth:12;radius:6;color:musicbox.darkMode?Mb.Theme.adaptiveColor("#17171A"):Mb.Theme.adaptiveColor("#E5E5EA")}}
- component Chip:Button{property string value;height:36;readonly property bool selected:w.libraryFilter===value;hoverEnabled:true;font.pixelSize:12;font.bold:selected;contentItem:Text{text:parent.text;color:parent.selected?Mb.Theme.accentText:(parent.hovered?w.fg:w.muted);font:parent.font;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}background:Rectangle{radius:18;color:parent.selected?w.accent:(parent.hovered?(musicbox.darkMode?Mb.Theme.adaptiveColor("#292B31"):Mb.Theme.adaptiveColor("#E6EBF2")):w.card);border.width:parent.selected?0:1;border.color:musicbox.darkMode?Mb.Theme.adaptiveColor("#32343B"):Mb.Theme.adaptiveColor("#D7DCE4");Behavior on color{ColorAnimation{duration:120}}}onClicked:{w.synchronizingLibrarySearch=true;librarySearch.clear();w.synchronizingLibrarySearch=false;w.libraryFilter=value;w.libraryPlaylist="";w.libraryFolder="";musicbox.setLibraryFilter(value)}}
- component AutoDownloadPill:Rectangle{id:pillRoot;property string section:"";property bool isEnabled:false;visible:section!=="";implicitHeight:34;implicitWidth:pillRow.implicitWidth+22;radius:17;color:isEnabled?(Mb.Theme.accentSoft):(pillHover.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#24272F"):Mb.Theme.adaptiveColor("#E8EDF5")):(musicbox.darkMode?Mb.Theme.adaptiveColor("#1B1D22"):Mb.Theme.adaptiveColor("#F0F3F7")));border.width:1;border.color:isEnabled?(w.accent):(pillHover.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#3C404C"):Mb.Theme.adaptiveColor("#C4CCD8")):(musicbox.darkMode?Mb.Theme.adaptiveColor("#2D3039"):Mb.Theme.adaptiveColor("#DDE2EC")));scale:pillHover.pressed?.96:1;Behavior on color{ColorAnimation{duration:140}}Behavior on border.color{ColorAnimation{duration:140}}Behavior on scale{NumberAnimation{duration:80;easing.type:Easing.OutCubic}}ToolTip.visible:pillHover.containsMouse;ToolTip.delay:350;ToolTip.text:isEnabled?qsTr("Auto-descarga activada: las nuevas canciones se descargarán al agregarse"):qsTr("Activar auto-descarga para esta sección")
+ component Chip:Button{property string value;height:36;readonly property bool selected:w.libraryFilter===value;hoverEnabled:true;font.pixelSize:12;font.bold:selected;contentItem:Text{text:parent.text;color:parent.selected?Mb.Theme.accentText:(parent.hovered?w.fg:w.muted);font:parent.font;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}background:Rectangle{radius:18;color:parent.selected?w.accent:(parent.hovered?Mb.Theme.cardHover:w.card);border.width:parent.selected?0:1;border.color:w.line;Behavior on color{ColorAnimation{duration:120}}}onClicked:{w.synchronizingLibrarySearch=true;librarySearch.clear();w.synchronizingLibrarySearch=false;w.libraryFilter=value;w.libraryPlaylist="";w.libraryFolder="";musicbox.setLibraryFilter(value)}}
+ component AutoDownloadPill:Rectangle{id:pillRoot;property string section:"";property bool isEnabled:false;property bool compact:false;visible:section!=="";implicitHeight:36;implicitWidth:pillRow.implicitWidth+(compact?18:24);radius:18;color:isEnabled?(Mb.Theme.accentSoft):(pillHover.containsMouse?Mb.Theme.cardHover:w.card);border.width:1;border.color:isEnabled?w.accent:w.line;scale:pillHover.pressed?.96:1;Behavior on color{ColorAnimation{duration:140}}Behavior on border.color{ColorAnimation{duration:140}}Behavior on scale{NumberAnimation{duration:80;easing.type:Easing.OutCubic}}ToolTip.visible:pillHover.containsMouse;ToolTip.delay:350;ToolTip.text:isEnabled?qsTr("Auto-descarga activada: las nuevas canciones se descargarán al agregarse"):qsTr("Activar auto-descarga para esta sección")
   property var status: ({})
   property real completionScale:1
   function updateProgress(){
@@ -193,7 +197,7 @@ ApplicationWindow {
   Rectangle{anchors{left:parent.left;right:parent.right;bottom:parent.bottom;leftMargin:12;rightMargin:12;bottomMargin:4}height:2;radius:1;visible:pillRoot.status.phase==="running";color:w.line
    Rectangle{height:parent.height;width:parent.width*(pillRoot.status.progress||0);radius:1;color:w.accent;Behavior on width{NumberAnimation{duration:220;easing.type:Easing.OutCubic}}}}
   Connections{target:musicbox;function onDownloadItemProgressChanged(){pillRoot.updateProgress()}}
-  RowLayout{id:pillRow;anchors.centerIn:parent;spacing:8;Icon{source:"icons/download.svg";size:14;customColor:pillRoot.isEnabled?w.accent:(musicbox.darkMode?Mb.Theme.adaptiveColor("#8E95A3"):Mb.Theme.adaptiveColor("#6D7685"))}Label{text:pillRoot.status.phase==="running"?qsTr("Auto-descarga")+"  "+pillRoot.status.done+"/"+pillRoot.status.total:qsTr("Auto-descarga");font.pixelSize:12;font.bold:pillRoot.isEnabled;color:pillRoot.isEnabled?w.fg:w.muted}Rectangle{id:pillTrack;implicitWidth:30;implicitHeight:17;radius:9;color:pillRoot.isEnabled?w.accent:(musicbox.darkMode?Mb.Theme.adaptiveColor("#363943"):Mb.Theme.adaptiveColor("#C4CBD6"));Behavior on color{ColorAnimation{duration:140}}Rectangle{width:13;height:13;radius:7;y:2;x:pillRoot.isEnabled?(pillTrack.width-width-2):2;color:"#FFFFFF";Behavior on x{NumberAnimation{duration:160;easing.type:Easing.OutCubic}}}}}
+  RowLayout{id:pillRow;anchors.centerIn:parent;spacing:pillRoot.compact?6:8;Icon{source:"icons/download.svg";size:14;customColor:pillRoot.isEnabled?w.accent:(musicbox.darkMode?Mb.Theme.adaptiveColor("#8E95A3"):Mb.Theme.adaptiveColor("#6D7685"))}Label{visible:!pillRoot.compact;text:pillRoot.status.phase==="running"?qsTr("Auto-descarga")+"  "+pillRoot.status.done+"/"+pillRoot.status.total:qsTr("Auto-descarga");font.pixelSize:12;font.bold:pillRoot.isEnabled;color:pillRoot.isEnabled?w.fg:w.muted}Rectangle{id:pillTrack;implicitWidth:30;implicitHeight:17;radius:9;color:pillRoot.isEnabled?w.accent:(musicbox.darkMode?Mb.Theme.adaptiveColor("#363943"):Mb.Theme.adaptiveColor("#C4CBD6"));Behavior on color{ColorAnimation{duration:140}}Rectangle{width:13;height:13;radius:7;y:2;x:pillRoot.isEnabled?(pillTrack.width-width-2):2;color:"#FFFFFF";Behavior on x{NumberAnimation{duration:160;easing.type:Easing.OutCubic}}}}}
   MouseArea{id:pillHover;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:{if(pillRoot.isEnabled){confirmAutoDlDialog.sectionToDisable=pillRoot.section;confirmAutoDlDialog.open()}else{musicbox.setAutoDownload(pillRoot.section,true)}}}
   function sync(){if(section)isEnabled=musicbox.isAutoDownload(section);updateProgress()}
   onSectionChanged:sync()
@@ -277,7 +281,7 @@ ApplicationWindow {
   }
  }
  component RowItem:Rectangle{id:rowRoot;property var itemData:({});property bool web:false;property bool libraryRow:false;property var onlineList:[];property int onlineIndex:-1;property int queuePosition:-1;readonly property string itemKind:itemData.kind||"";readonly property bool navigable:itemKind==="artist"||itemKind==="album"||itemKind==="playlist";property bool active:!navigable&&((!!itemData.path&&itemData.path===(musicbox.currentTrack.path||""))||(!!itemData.id&&itemData.id===(musicbox.currentTrack.id||""))||(!!itemData.url&&itemData.url===(musicbox.currentTrack.url||"")));property bool isDownloading:!navigable&&(musicbox.downloadingIds.indexOf(itemData.id)!==-1||(itemData.downloading||false));width:ListView.view?ListView.view.width-20:500;height:64;radius:12;color:active?(musicbox.darkMode?Mb.Theme.adaptiveColor("#172B43"):Mb.Theme.adaptiveColor("#DDEEFF")):(mouse.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#25282E"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card);scale:mouse.pressed?.995:1;Behavior on color{ColorAnimation{duration:120}}Behavior on scale{NumberAnimation{duration:90}}
-  RowLayout{anchors.fill:parent;anchors.margins:7;anchors.rightMargin:navigable?48:84;spacing:9;RoundedArtwork{Layout.preferredWidth:itemKind==="video"&&web?84:52;Layout.preferredHeight:52;radius:itemKind==="artist"?26:10;color:Mb.Theme.adaptiveColor("#283140");clip:true;Image{id:rowCover;anchors.fill:parent;source:itemData.thumbnail||itemData.photo||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:itemKind==="artist"?26:12;visible:rowCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!(itemData.thumbnail||itemData.photo);source:itemKind==="playlist"?"icons/playlist.svg":"icons/music.svg";size:22}Rectangle{anchors.centerIn:parent;width:34;height:34;radius:10;color:Mb.Theme.adaptiveColor("#D9101822");visible:rowRoot.active&&musicbox.playerLoading&&!rowRoot.isDownloading;Mb.Spinner{anchors.centerIn:parent;size:24;running:parent.visible}}}ColumnLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:itemData.title||itemData.name||"";color:active?w.accent:w.fg;font.bold:true;elide:Text.ElideRight}RowLayout{Layout.fillWidth:true;spacing:6;Rectangle{objectName:"rowDownloadRing";visible:rowRoot.isDownloading&&musicbox.activeDownloadId===itemData.id;Layout.preferredWidth:24;Layout.preferredHeight:24;radius:7;color:Mb.Theme.adaptiveColor("#99101822");Mb.Spinner{anchors.centerIn:parent;size:17;thickness:2.5;running:parent.visible;accentColor:w.accent;headColor:w.fg;progress:(itemData.id in musicbox.downloadItemProgress)?musicbox.downloadItemProgress[itemData.id]:-1}}Mb.DownloadBadge{id:rowDlBadge;objectName:"rowDownloadBadge";visible:!rowRoot.navigable&&(itemData.downloaded||false)&&!rowRoot.isDownloading;fromFolder:itemData.fromFolder||false;Layout.preferredWidth:24;Layout.preferredHeight:24}Label{objectName:"rowSubtitle";Layout.fillWidth:true;text:(itemData.subtitle||"")+(itemData.clicks>0?"  ·  🎧 "+itemData.clicks:"");color:w.muted;font.pixelSize:12;elide:Text.ElideRight}}}}
+  RowLayout{anchors.fill:parent;anchors.margins:7;anchors.rightMargin:navigable?48:84;spacing:9;RoundedArtwork{Layout.preferredWidth:itemKind==="video"&&web?84:52;Layout.preferredHeight:52;radius:itemKind==="artist"?26:10;color:Mb.Theme.adaptiveColor("#283140");clip:true;Image{id:rowCover;anchors.fill:parent;source:itemData.thumbnail||itemData.photo||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:itemKind==="artist"?26:12;visible:rowCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!(itemData.thumbnail||itemData.photo);source:itemKind==="playlist"?"icons/playlist.svg":"icons/music.svg";size:22}Rectangle{anchors.centerIn:parent;width:34;height:34;radius:10;color:Mb.Theme.adaptiveColor("#D9101822");visible:rowRoot.active&&musicbox.playerLoading&&!rowRoot.isDownloading;Mb.Spinner{anchors.centerIn:parent;size:24;running:parent.visible}}}ColumnLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:itemData.title||itemData.name||"";color:active?w.accent:w.fg;font.bold:true;elide:Text.ElideRight}RowLayout{Layout.fillWidth:true;spacing:6;Rectangle{objectName:"rowDownloadRing";visible:rowRoot.isDownloading&&musicbox.activeDownloadId===itemData.id;Layout.preferredWidth:24;Layout.preferredHeight:24;radius:7;color:Mb.Theme.adaptiveColor("#99101822");Mb.Spinner{anchors.centerIn:parent;size:17;thickness:2.5;running:parent.visible;accentColor:w.accent;headColor:w.fg;progress:(itemData.id in musicbox.downloadItemProgress)?musicbox.downloadItemProgress[itemData.id]:-1}}Mb.DownloadBadge{id:rowDlBadge;objectName:"rowDownloadBadge";visible:!rowRoot.navigable&&(itemData.downloaded||false)&&!rowRoot.isDownloading;fromFolder:itemData.fromFolder||false;Layout.preferredWidth:24;Layout.preferredHeight:24}Label{objectName:"rowSubtitle";Layout.fillWidth:true;text:itemData.subtitle||"";color:w.muted;font.pixelSize:12;elide:Text.ElideRight}}}Label{objectName:"rowPlays";visible:!rowRoot.navigable&&(itemData.clicks||0)>0;text:"🎧 "+itemData.clicks;color:w.muted;font.pixelSize:11;Layout.rightMargin:4}Label{objectName:"rowDuration";visible:!rowRoot.navigable&&(itemData.duration||0)>0;text:w.clock((itemData.duration||0)*1000);color:w.muted;font.pixelSize:11;Layout.rightMargin:4}}
   MouseArea{id:mouse;anchors.fill:parent;anchors.rightMargin:navigable?0:84;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:{if(itemKind==="artist"){musicbox.openArtist(itemData.browseId||itemData.browse_id||"",itemData.name||itemData.title||"");return}if(itemKind==="album"){musicbox.openAlbum(itemData.browseId||itemData.browse_id||"");return}if(itemKind==="playlist"){musicbox.openOnlinePlaylist(itemData.browseId||itemData.browse_id||"",itemData.title||"",itemData.subtitle||"",itemData.thumbnail||"");return}queuePosition>=0?musicbox.playQueueIndex(queuePosition):(onlineIndex>=0?musicbox.playOnlineList(onlineList,onlineIndex):(libraryRow?musicbox.playLibraryTrack(itemData):(web||itemData.web?musicbox.playOnline(itemData):musicbox.playTrack(itemData))))}}
   Icon{visible:navigable;anchors.right:parent.right;anchors.rightMargin:14;anchors.verticalCenter:parent.verticalCenter;source:"icons/forward.svg";size:16;opacity:mouse.containsMouse?.95:.55}
   Row{visible:!navigable;anchors.right:parent.right;anchors.rightMargin:8;anchors.verticalCenter:parent.verticalCenter;spacing:4;z:3
@@ -285,8 +289,8 @@ ApplicationWindow {
    IconButton{id:moreBtn;iconSource:"icons/more.svg";iconSize:18;ToolTip.visible:hovered;ToolTip.text:qsTr("Más opciones");onClicked:rowMenu.popup(moreBtn,moreBtn.width-rowMenu.implicitWidth,moreBtn.height+4)}
   }
   Menu{id:rowMenu;margins:12;background:Rectangle{implicitWidth:278;radius:14;color:w.panel;border.width:1;border.color:w.line}ActionItem{visible:(web||(itemData.web||false))&&!(itemData.downloaded||false)&&!rowRoot.isDownloading;height:visible?implicitHeight:0;text:qsTr("Descargar canción");iconSource:"icons/download.svg";onTriggered:musicbox.downloadOnlineTrack(itemData)}ActionItem{text:active&&musicbox.playing?qsTr("Pausar"):qsTr("Reproducir");iconSource:active&&musicbox.playing?"icons/pause.svg":"icons/play.svg";onTriggered:active?musicbox.togglePlayback():((web||(itemData.web||false))?musicbox.playOnline(itemData):musicbox.playTrack(itemData))}ActionItem{text:qsTr("Reproducir a continuación");iconSource:"icons/next.svg";onTriggered:musicbox.playNextTrack(itemData)}ActionItem{text:qsTr("Agregar a la cola");iconSource:"icons/queue.svg";onTriggered:musicbox.addToQueue(itemData)}MenuSeparator{}ActionItem{text:itemData.favorite?qsTr("Quitar de favoritas"):qsTr("Agregar a favoritas");iconSource:itemData.favorite?"icons/heart_filled.svg":"icons/heart.svg";onTriggered:musicbox.toggleFavoriteFor(itemData)}ActionItem{text:qsTr("Agregar a playlist");iconSource:"icons/playlist.svg";onTriggered:{addToPlaylistDialog.targetTrack=itemData;addToPlaylistDialog.open()}}ActionItem{visible:libraryRow&&w.libraryPlaylist!==""&&!!itemData.playlistKey;height:visible?implicitHeight:0;text:qsTr("Mover a otra playlist");iconSource:"icons/forward.svg";onTriggered:movePlaylistDialog.openFor(w.libraryPlaylist,itemData)}MenuSeparator{}ActionItem{text:qsTr("Canciones similares");iconSource:"icons/music.svg";onTriggered:relatedDialog.openFor(itemData)}ActionItem{text:qsTr("Ver alternativas");iconSource:"icons/sparkle.svg";onTriggered:alternativesDialog.openFor(itemData)}ActionItem{text:qsTr("Información de la canción");iconSource:"icons/info.svg";onTriggered:trackInfoDialog.openFor(itemData)}ActionItem{visible:!!itemData.path;height:visible?implicitHeight:0;text:qsTr("Mostrar en carpeta");iconSource:"icons/folder.svg";onTriggered:musicbox.showInFolder(itemData.path)}MenuSeparator{visible:(w.libraryPlaylist!==""&&!!itemData.playlistKey)||!!itemData.path;height:visible?implicitHeight:0}ActionItem{visible:w.libraryPlaylist!==""&&!!itemData.playlistKey;height:visible?implicitHeight:0;text:qsTr("Quitar de esta playlist");iconSource:"icons/close.svg";critical:true;onTriggered:musicbox.removeTrackFromPlaylist(w.libraryPlaylist,itemData.playlistKey)}ActionItem{visible:!!itemData.path;height:visible?implicitHeight:0;text:qsTr("Eliminar del dispositivo");iconSource:"icons/trash.svg";critical:true;onTriggered:{deleteTrackDialog.targetTrack=itemData;deleteTrackDialog.open()}}} }
- component ForYouCard:Rectangle{id:fyRoot;objectName:"forYouCard";property var itemData:({});readonly property bool active:!!itemData.id&&(musicbox.currentTrack.id||"")===itemData.id;readonly property bool isDownloading:musicbox.downloadingIds.indexOf(itemData.id)!==-1;width:172;height:252;radius:16;color:active?(musicbox.darkMode?Mb.Theme.adaptiveColor("#172B43"):Mb.Theme.adaptiveColor("#DDEEFF")):(fyMouse.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#25282E"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card);border.width:active?1:0;border.color:w.accent;scale:fyMouse.pressed?.985:1;Behavior on color{ColorAnimation{duration:120}}Behavior on scale{NumberAnimation{duration:90}}
-  Item{id:fyBox;x:8;y:8;width:156;height:156
+ component ForYouCard:Rectangle{id:fyRoot;objectName:"forYouCard";property var itemData:({});readonly property bool active:!!itemData.id&&(musicbox.currentTrack.id||"")===itemData.id;readonly property bool isDownloading:musicbox.downloadingIds.indexOf(itemData.id)!==-1;Layout.fillWidth:true;Layout.preferredWidth:172;Layout.maximumWidth:216;implicitWidth:172;implicitHeight:fyBox.height+96;height:fyBox.height+96;radius:16;color:active?(musicbox.darkMode?Mb.Theme.adaptiveColor("#172B43"):Mb.Theme.adaptiveColor("#DDEEFF")):(fyMouse.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#25282E"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card);border.width:active?1:0;border.color:w.accent;scale:fyMouse.pressed?.985:1;Behavior on color{ColorAnimation{duration:120}}Behavior on scale{NumberAnimation{duration:90}}
+  Item{id:fyBox;x:8;y:8;width:Math.max(120,parent.width-16);height:width
    Image{id:fyCover;anchors.fill:parent;source:itemData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true;visible:false}
    Rectangle{id:fyMask;anchors.fill:parent;radius:12;layer.enabled:true;visible:false}
    MultiEffect{anchors.fill:parent;source:fyCover;maskEnabled:true;maskSource:fyMask;visible:fyCover.status===Image.Ready}
@@ -294,7 +298,7 @@ ApplicationWindow {
    Rectangle{anchors.fill:parent;radius:12;color:"#80000000";opacity:fyMouse.containsMouse||fyRoot.active?1:0;Behavior on opacity{NumberAnimation{duration:130}}Icon{anchors.centerIn:parent;source:fyRoot.active&&musicbox.playing?"icons/pause.svg":"icons/play.svg";customColor:"#FFFFFF";size:30}}
    Rectangle{anchors.centerIn:parent;width:40;height:40;radius:12;color:Mb.Theme.adaptiveColor("#D9101822");visible:fyRoot.active&&musicbox.playerLoading&&!fyRoot.isDownloading;Mb.Spinner{anchors.centerIn:parent;size:30;running:parent.visible}}}
 
-  Column{objectName:"forYouText";x:12;y:170;width:148;spacing:2;Label{width:parent.width;text:itemData.title||"";color:fyRoot.active?w.accent:w.fg;font.bold:true;font.pixelSize:12;elide:Text.ElideRight}RowLayout{width:parent.width;spacing:4
+  Column{objectName:"forYouText";x:12;y:fyBox.height+14;width:Math.max(96,parent.width-24);spacing:2;Label{width:parent.width;text:itemData.title||"";color:fyRoot.active?w.accent:w.fg;font.bold:true;font.pixelSize:12;elide:Text.ElideRight}RowLayout{width:parent.width;spacing:4
     Mb.Spinner{Layout.preferredWidth:18;Layout.preferredHeight:18;visible:fyRoot.isDownloading;size:18;running:visible;progress:fyRoot.isDownloading&&(itemData.id in musicbox.downloadItemProgress)?musicbox.downloadItemProgress[itemData.id]:-1}
     Mb.DownloadBadge{visible:(itemData.downloaded||false)&&!fyRoot.isDownloading;fromFolder:itemData.fromFolder||false;Layout.preferredWidth:20;Layout.preferredHeight:20}
     Label{Layout.fillWidth:true;text:itemData.subtitle||"";color:w.muted;font.pixelSize:11;elide:Text.ElideRight}}}
@@ -332,11 +336,91 @@ ApplicationWindow {
   Column{x:12;y:154;width:132;spacing:2;Label{width:parent.width;text:album.title||"";color:w.fg;font.bold:true;font.pixelSize:12;elide:Text.ElideRight}Label{width:parent.width;text:(album.year||"")+(album.year&&album.kind==="single"?" · ":"")+(album.kind==="single"?qsTr("Sencillo"):"");color:w.muted;font.pixelSize:11;elide:Text.ElideRight}}
   MouseArea{id:alMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:musicbox.openAlbum(album.browse_id||"")}}
  readonly property bool sideLayout: width >= 1200
+ readonly property bool sidePlayerVisible: sideLayout && !expanded && (Object.keys(musicbox.currentTrack).length > 0 || musicbox.connectRemoteActive)
+ readonly property bool sideDrawerOpen: sideLayout && !expanded && ((sideLyricsOpen && musicbox.lyrics.available) || sideQueueOpen)
+ readonly property int sideDrawerWidth: sideDrawerOpen ? Math.round(Math.max(286, Math.min(360, width * 0.23))) : 0
+ readonly property int sidePlayerMinWidth: 320
+ readonly property int sidePlayerDefaultWidth: Math.round(Math.max(324, Math.min(372, width * 0.25)))
+ readonly property int sidePlayerMaxWidth: Math.max(sidePlayerMinWidth, Math.min(560, Math.round(width * 0.48), Math.round(width - sidebar.width - sideDrawerWidth - 340)))
+ readonly property int effectiveSidePlayerWidth: !sidePlayerVisible ? 0 : Math.round(Math.max(sidePlayerMinWidth, Math.min(sidePlayerMaxWidth, sidePlayerDragWidth > 0 ? sidePlayerDragWidth : (musicbox.sidePlayerWidth > 0 ? musicbox.sidePlayerWidth : sidePlayerDefaultWidth))))
+ onSideLayoutChanged:{
+  if(sideLayout){
+   if(lyricsDrawer.opened){lyricsDrawer.close();sideLyricsOpen=true}
+   if(queueDrawer.opened){queueDrawer.close();sideQueueOpen=true}
+  }else{
+   if(sideLyricsOpen){sideLyricsOpen=false;if(!expanded)lyricsDrawer.open()}
+   if(sideQueueOpen){sideQueueOpen=false;if(!expanded)queueDrawer.open()}
+  }
+ }
  ColumnLayout{id:applicationContent;anchors.fill:parent;spacing:0
  RowLayout{Layout.fillWidth:true;Layout.fillHeight:true;spacing:0
-  Rectangle{id:sidebar;z:10;Layout.preferredWidth:musicbox.sidebarExpanded?230:76;Layout.fillHeight:true;color:w.panel;Behavior on Layout.preferredWidth{NumberAnimation{duration:240;easing.type:Easing.OutCubic}}ColumnLayout{anchors.fill:parent;anchors.margins:musicbox.sidebarExpanded?18:14;spacing:8
-   RowLayout{Layout.fillWidth:true;Layout.bottomMargin:22;Item{visible:!musicbox.sidebarExpanded;Layout.fillWidth:true}AbstractButton{objectName:"homeLogoButton";implicitWidth:44;implicitHeight:44;hoverEnabled:true;Accessible.name:qsTr("Inicio");ToolTip.visible:hovered;ToolTip.text:qsTr("Inicio");contentItem:BrandMark{}background:Item{}onClicked:w.page=0}ColumnLayout{visible:musicbox.sidebarExpanded;opacity:visible?1:0;Behavior on opacity{NumberAnimation{duration:140}}Label{text:"MusicBox";color:w.fg;font.pixelSize:20;font.bold:true}Label{text:qsTr("Escritorio");color:w.muted;font.pixelSize:11}}Item{visible:!musicbox.sidebarExpanded;Layout.fillWidth:true}}
-   Nav{label:qsTr("Inicio");iconSource:"icons/search.svg";target:0}Nav{label:qsTr("Mi música");iconSource:"icons/music.svg";target:1}Nav{label:qsTr("Descargas");iconSource:"icons/download.svg";target:2}Nav{label:qsTr("Historial");iconSource:"icons/history.svg";target:3}Item{Layout.fillHeight:true}
+  Rectangle{id:sidebar;z:10;Layout.preferredWidth:musicbox.sidebarExpanded?230:76;Layout.fillHeight:true;color:w.panel;Behavior on Layout.preferredWidth{NumberAnimation{duration:240;easing.type:Easing.OutCubic}}ColumnLayout{anchors.fill:parent;anchors.margins:musicbox.sidebarExpanded?16:14;spacing:8
+   RowLayout{Layout.fillWidth:true;Layout.bottomMargin:18;Item{visible:!musicbox.sidebarExpanded;Layout.fillWidth:true}AbstractButton{objectName:"homeLogoButton";implicitWidth:44;implicitHeight:44;hoverEnabled:true;Accessible.name:qsTr("Inicio");ToolTip.visible:hovered;ToolTip.text:qsTr("Inicio");contentItem:BrandMark{}background:Item{}onClicked:w.page=0}ColumnLayout{visible:musicbox.sidebarExpanded;opacity:visible?1:0;Behavior on opacity{NumberAnimation{duration:140}}Label{text:"MusicBox";color:w.fg;font.pixelSize:20;font.bold:true}Label{text:qsTr("Escritorio");color:w.muted;font.pixelSize:11}}Item{visible:!musicbox.sidebarExpanded;Layout.fillWidth:true}}
+   Nav{label:qsTr("Inicio");iconSource:"icons/search.svg";target:0}Nav{label:qsTr("Mi música");iconSource:"icons/music.svg";target:1}Nav{label:qsTr("Descargas");iconSource:"icons/download.svg";target:2}Nav{label:qsTr("Historial");iconSource:"icons/history.svg";target:3}
+   Rectangle{Layout.fillWidth:true;Layout.topMargin:4;Layout.bottomMargin:2;Layout.preferredHeight:1;color:w.line;opacity:0.65}
+   AbstractButton{id:sidebarNewPlBtn;objectName:"sidebarNewPlaylistButton";Layout.fillWidth:musicbox.sidebarExpanded;Layout.preferredWidth:musicbox.sidebarExpanded?-1:44;Layout.preferredHeight:musicbox.sidebarExpanded?36:44;Layout.alignment:Qt.AlignHCenter;hoverEnabled:true;Accessible.name:qsTr("Nueva playlist");ToolTip.visible:hovered&&!musicbox.sidebarExpanded;ToolTip.text:qsTr("Nueva playlist");onClicked:newPlaylistDialog.open()
+    background:Rectangle{radius:musicbox.sidebarExpanded?18:14;color:sidebarNewPlBtn.hovered?Mb.Theme.cardHover:w.card;border.width:1;border.color:w.line;Behavior on color{ColorAnimation{duration:120}}}
+    contentItem:RowLayout{anchors.centerIn:parent;spacing:8;Icon{source:"icons/plus.svg";size:15}Label{visible:musicbox.sidebarExpanded;text:qsTr("Nueva playlist");color:w.fg;font.pixelSize:12;font.bold:true}}
+   }
+   ListView{id:sidebarPlaylistsList;objectName:"sidebarPlaylistsList";Layout.fillWidth:true;Layout.fillHeight:true;Layout.topMargin:2;clip:true;spacing:musicbox.sidebarExpanded?2:6;model:musicbox.sidebarPlaylists
+    delegate:AbstractButton{id:sidePlItem;width:ListView.view.width;height:musicbox.sidebarExpanded?46:44;hoverEnabled:true
+     readonly property bool activePl:w.page===1&&w.libraryPlaylist===modelData.name
+     ToolTip.visible:hovered&&!musicbox.sidebarExpanded;ToolTip.text:modelData.name+" · "+(modelData.subtitle||"")+((modelData.plays||0)>0?" · 🎧 "+modelData.plays:"")
+     onClicked:{w.page=1;w.openLibraryCollection("playlist",modelData.name)}
+     background:Rectangle{x:musicbox.sidebarExpanded?0:Math.round((parent.width-44)/2);width:musicbox.sidebarExpanded?parent.width:44;height:parent.height;radius:musicbox.sidebarExpanded?10:12;color:sidePlItem.activePl?Mb.Theme.accentSoft:(sidePlItem.hovered?Mb.Theme.cardHover:"transparent");border.width:!musicbox.sidebarExpanded&&sidePlItem.activePl?1.5:0;border.color:w.accent;Behavior on color{ColorAnimation{duration:110}}}
+     contentItem:Item{
+      RowLayout{visible:musicbox.sidebarExpanded;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;spacing:10
+       RoundedArtwork{Layout.preferredWidth:34;Layout.preferredHeight:34;radius:8;color:modelData.isFavorites&&!modelData.thumbnail?Mb.Theme.accentSoft:w.card;clip:true
+        Image{id:spThumbExp;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}
+        Icon{anchors.centerIn:parent;visible:spThumbExp.status!==Image.Ready;source:modelData.isFavorites?"icons/heart_filled.svg":"icons/playlist.svg";size:16;customColor:modelData.isFavorites?w.accent:""}
+       }
+       ColumnLayout{Layout.fillWidth:true;spacing:1
+        Label{Layout.fillWidth:true;text:modelData.name||"";color:sidePlItem.activePl?w.accent:w.fg;font.pixelSize:12;font.bold:sidePlItem.activePl;elide:Text.ElideRight}
+        Label{Layout.fillWidth:true;text:(modelData.subtitle||"")+((modelData.plays||0)>0?" · 🎧 "+modelData.plays:"");color:w.muted;font.pixelSize:11;elide:Text.ElideRight}
+       }
+      }
+      RoundedArtwork{visible:!musicbox.sidebarExpanded;anchors.centerIn:parent;width:36;height:36;radius:8;color:modelData.isFavorites&&!modelData.thumbnail?Mb.Theme.accentSoft:w.card;clip:true
+       Image{id:spThumbCol;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}
+       Icon{anchors.centerIn:parent;visible:spThumbCol.status!==Image.Ready;source:modelData.isFavorites?"icons/heart_filled.svg":"icons/playlist.svg";size:17;customColor:modelData.isFavorites?w.accent:""}
+      }
+     }
+    }
+   }
+   AbstractButton {
+    id: sidebarConnectBtn
+    objectName: "sidebarConnectButton"
+    visible: musicbox.authenticated && !w.sidePlayerVisible && !bottomPlayer.visible && !w.expanded
+    Layout.preferredWidth: musicbox.sidebarExpanded ? -1 : 44
+    Layout.preferredHeight: 40
+    Layout.fillWidth: musicbox.sidebarExpanded
+    Layout.alignment: Qt.AlignHCenter
+    hoverEnabled: true
+    Accessible.name: qsTr("Dispositivos")
+    ToolTip.visible: hovered && !musicbox.sidebarExpanded
+    ToolTip.text: musicbox.connectRemoteActive ? (qsTr("Escuchando en ") + musicbox.connectDeviceName) : qsTr("Dispositivos")
+    onClicked: connectPopup.visible ? connectPopup.close() : connectPopup.open()
+    background: Rectangle {
+     radius: 12
+     color: sidebarConnectBtn.hovered ? Mb.Theme.cardHover : "transparent"
+     Behavior on color { ColorAnimation { duration: 110 } }
+    }
+    contentItem: Item {
+     Item {
+      anchors.verticalCenter: parent.verticalCenter
+      x: musicbox.sidebarExpanded ? 12 : Math.round((parent.width - width) / 2)
+      width: 24; height: 24
+      Icon { anchors.centerIn: parent; source: musicbox.connectDeviceIcon; customColor: musicbox.connectRemoteActive ? w.accent : (musicbox.connectOtherCount > 0 ? w.fg : w.muted); size: 18 }
+      Rectangle { visible: musicbox.connectRemoteActive || musicbox.connectOtherCount > 0; width: 6; height: 6; radius: 3; color: w.accent; anchors.right: parent.right; anchors.top: parent.top; border.width: 1; border.color: w.panel }
+     }
+     Text {
+      visible: musicbox.sidebarExpanded
+      anchors.left: parent.left; anchors.leftMargin: 44; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+      text: musicbox.connectOtherCount > 0 ? (qsTr("Dispositivos") + " (" + musicbox.connectOtherCount + ")") : qsTr("Dispositivos")
+      color: musicbox.connectOtherCount > 0 ? w.fg : w.muted
+      font.pixelSize: 12; font.bold: musicbox.connectOtherCount > 0; elide: Text.ElideRight
+     }
+    }
+   }
    Button {
     id: accountButton
     visible: musicbox.authenticated
@@ -382,8 +466,8 @@ ApplicationWindow {
    }
   }IconButton{z:20;anchors.right:parent.right;anchors.rightMargin:-17;anchors.top:parent.top;anchors.topMargin:74;iconSource:musicbox.sidebarExpanded?"icons/sidebar_collapse.svg":"icons/sidebar_expand.svg";iconSize:16;ToolTip.visible:hovered;ToolTip.text:musicbox.sidebarExpanded?qsTr("Contraer panel"):qsTr("Expandir panel");background:Rectangle{radius:10;color:parent.hovered?(musicbox.darkMode?Mb.Theme.adaptiveColor("#2A2B31"):Mb.Theme.adaptiveColor("#E4E9F0")):w.panel;border.width:1;border.color:musicbox.darkMode?Mb.Theme.adaptiveColor("#303137"):Mb.Theme.adaptiveColor("#D8DDE5");Behavior on color{ColorAnimation{duration:110}}}onClicked:musicbox.toggleSidebar()}}
   Rectangle{Layout.fillWidth:true;Layout.fillHeight:true;color:w.panel;Rectangle{x:contentStack.x;y:contentStack.y;width:parent.width-x;height:contentStack.height;color:w.color;radius:24;topRightRadius:0;bottomRightRadius:0}ColumnLayout{anchors.fill:parent;spacing:0
-   StackLayout{id:contentStack;Layout.fillWidth:true;Layout.fillHeight:true;Layout.rightMargin:w.sideLayout?360:0;currentIndex:w.page
-    Item{ColumnLayout{anchors.fill:parent;anchors.margins:w.width<980?22:34;spacing:18;Heading{text:qsTr("Inicio")}Rectangle{id:searchBar;objectName:"homeSearchCard";Layout.fillWidth:true;height:62;radius:18;color:w.card;border.width:1;border.color:search.activeFocus?w.accent:"transparent";Behavior on border.color{ColorAnimation{duration:140}}RowLayout{anchors.fill:parent;anchors.margins:7;spacing:8;Icon{source:"icons/search.svg";size:19}CenterField{id:search;embedded:true;objectName:"homeSearchField";Layout.fillWidth:true;placeholderText:qsTr("Canción, artista o enlace");onActiveFocusChanged:if(activeFocus&&musicbox.recentQueries.length)recentSearchPopup.open();onTextEdited:{musicbox.scheduleSearch(text);recentSearchPopup.close()}onAccepted:{recentSearchPopup.close();musicbox.search(text)}Keys.onEscapePressed:recentSearchPopup.close();Keys.onDownPressed:{recentSearchPopup.open();recentSearchList.forceActiveFocus();recentSearchList.currentIndex=0}}IconButton{visible:search.text.length;iconSource:"icons/close.svg";iconSize:16;onClicked:{search.clear();musicbox.clearSearch();search.forceActiveFocus();recentSearchPopup.open()}}CenterButton{Layout.preferredWidth:104;text:qsTr("Buscar");highlighted:true;onClicked:{recentSearchPopup.close();musicbox.search(search.text)}background:Rectangle{radius:22;color:parent.down?Mb.Theme.accentPressed:(parent.hovered?Mb.Theme.accentHover:w.accent);Behavior on color{ColorAnimation{duration:110}}}}}
+   StackLayout{id:contentStack;objectName:"contentStack";Layout.fillWidth:true;Layout.fillHeight:true;Layout.rightMargin:w.sideLayout?(w.effectiveSidePlayerWidth+w.sideDrawerWidth):0;Behavior on Layout.rightMargin{enabled:w.sidePlayerDragWidth<0;NumberAnimation{duration:220;easing.type:Easing.OutCubic}}currentIndex:w.page
+    Item{ColumnLayout{anchors.fill:parent;anchors.margins:contentStack.width<640?18:(contentStack.width<880?22:34);spacing:16;Heading{text:qsTr("Inicio")}Rectangle{id:searchBar;objectName:"homeSearchCard";Layout.fillWidth:true;height:58;radius:18;color:w.card;border.width:1;border.color:search.activeFocus?w.accent:"transparent";Behavior on border.color{ColorAnimation{duration:140}}RowLayout{anchors.fill:parent;anchors.margins:7;spacing:8;Icon{source:"icons/search.svg";size:19}CenterField{id:search;embedded:true;objectName:"homeSearchField";Layout.fillWidth:true;placeholderText:qsTr("Canción, artista o enlace");onActiveFocusChanged:if(activeFocus&&musicbox.recentQueries.length)recentSearchPopup.open();onTextEdited:{musicbox.scheduleSearch(text);recentSearchPopup.close()}onAccepted:{recentSearchPopup.close();musicbox.search(text)}Keys.onEscapePressed:recentSearchPopup.close();Keys.onDownPressed:{recentSearchPopup.open();recentSearchList.forceActiveFocus();recentSearchList.currentIndex=0}}IconButton{visible:search.text.length;iconSource:"icons/close.svg";iconSize:16;onClicked:{search.clear();musicbox.clearSearch();search.forceActiveFocus();recentSearchPopup.open()}}CenterButton{Layout.preferredWidth:contentStack.width<460?78:104;text:qsTr("Buscar");highlighted:true;onClicked:{recentSearchPopup.close();musicbox.search(search.text)}background:Rectangle{radius:22;color:parent.down?Mb.Theme.accentPressed:(parent.hovered?Mb.Theme.accentHover:w.accent);Behavior on color{ColorAnimation{duration:110}}}}}
      Popup{id:recentSearchPopup;y:searchBar.height+6;width:searchBar.width;padding:8;focus:false;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
       background:Rectangle{radius:18;color:w.card;border.width:1;border.color:w.line}
       contentItem:ColumnLayout{spacing:4
@@ -399,7 +483,7 @@ ApplicationWindow {
        }
       }
      }
-    }Mb.TabStrip{objectName:"searchFilterTabs";Layout.preferredWidth:implicitWidth;visible:search.text.trim().length>=2;tabs:[{key:"all",text:qsTr("Todos")},{key:"songs",text:qsTr("Canciones")},{key:"videos",text:qsTr("Videos")},{key:"albums",text:qsTr("Álbumes")},{key:"artists",text:qsTr("Artistas")},{key:"playlists",text:qsTr("Playlists")}];current:musicbox.searchFilter;onPicked:function(key){musicbox.setSearchFilter(key)}}RowLayout{Layout.fillWidth:true;visible:musicbox.busy;spacing:10;Mb.Spinner{objectName:"searchLoadingSpinner";size:22;running:musicbox.busy}Label{text:qsTr("Buscando…");color:w.muted;font.pixelSize:12}}Item{Layout.fillWidth:true;Layout.fillHeight:true
+    }Mb.TabStrip{objectName:"searchFilterTabs";Layout.fillWidth:true;Layout.maximumWidth:implicitWidth;visible:search.text.trim().length>=2;tabs:[{key:"all",text:qsTr("Todos")},{key:"songs",text:qsTr("Canciones")},{key:"videos",text:qsTr("Videos")},{key:"albums",text:qsTr("Álbumes")},{key:"artists",text:qsTr("Artistas")},{key:"playlists",text:qsTr("Playlists")}];current:musicbox.searchFilter;onPicked:function(key){musicbox.setSearchFilter(key)}}RowLayout{Layout.fillWidth:true;visible:musicbox.busy;spacing:10;Mb.Spinner{objectName:"searchLoadingSpinner";size:22;running:musicbox.busy}Label{text:qsTr("Buscando…");color:w.muted;font.pixelSize:12}}Item{Layout.fillWidth:true;Layout.fillHeight:true
       ListView{objectName:"searchResultsList";anchors.fill:parent;visible:musicbox.searchResults.length>0&&!musicbox.busy;rightMargin:4;model:musicbox.searchResults;spacing:8;clip:true;delegate:RowItem{itemData:modelData;web:true}
        // Scroll infinito (como en Android): al acercarse al final se pide la página siguiente; se vuelve a evaluar si la lista sigue corta.
        function maybeLoadMore(){if(count>0&&musicbox.searchHasMore&&(atYEnd||(contentHeight>0&&contentY+height>=contentHeight-360)))musicbox.loadMoreSearch()}
@@ -478,10 +562,10 @@ ApplicationWindow {
        ColumnLayout{Layout.fillWidth:true;visible:musicbox.forYouArtists.length>0&&!musicbox.homeLoading;opacity:musicbox.homeLoading?0:1;Behavior on opacity{NumberAnimation{duration:420;easing.type:Easing.OutCubic}}spacing:8;Label{text:qsTr("Artistas para ti");color:w.fg;font.pixelSize:17;font.bold:true}ListView{Layout.fillWidth:true;Layout.preferredHeight:156;orientation:ListView.Horizontal;spacing:6;clip:true;model:musicbox.forYouArtists;delegate:ArtistBubble{artist:modelData}}}
        ColumnLayout{Layout.fillWidth:true;visible:(musicbox.forYou.length>0||musicbox.forYouLoading||musicbox.forYouMode==="offline")&&!musicbox.homeLoading;opacity:musicbox.homeLoading?0:1;Behavior on opacity{NumberAnimation{duration:420;easing.type:Easing.OutCubic}}spacing:12
         RowLayout{Layout.fillWidth:true;spacing:10;ColumnLayout{spacing:1;Label{text:qsTr("Para ti");color:w.fg;font.pixelSize:17;font.bold:true}Label{visible:text.length>0;text:musicbox.forYouMode==="seeds"?qsTr("Según lo que escuchas"):(musicbox.forYouMode==="queries"?qsTr("Según tus búsquedas"):(musicbox.forYouMode==="trending"?qsTr("Para empezar a descubrir"):""));color:w.muted;font.pixelSize:12}}Item{Layout.fillWidth:true}IconButton{iconSource:"icons/refresh.svg";iconSize:16;enabled:!musicbox.forYouLoading;ToolTip.visible:hovered;ToolTip.text:qsTr("Actualizar recomendaciones");onClicked:musicbox.refreshForYou()}}
-        GridLayout{id:forYouGrid;Layout.fillWidth:true;visible:musicbox.forYou.length>0;columnSpacing:12;rowSpacing:12;columns:Math.max(1,Math.floor((discovery.availableWidth-12+12)/184))
+        GridLayout{id:forYouGrid;Layout.fillWidth:true;visible:musicbox.forYou.length>0;columnSpacing:12;rowSpacing:12;columns:Math.max(1,Math.floor(Math.max(1,discovery.availableWidth)/164))
          Repeater{model:musicbox.forYou;delegate:ForYouCard{itemData:modelData}}}
         GridLayout{Layout.fillWidth:true;visible:musicbox.forYou.length===0&&musicbox.forYouLoading;columnSpacing:12;rowSpacing:12;columns:forYouGrid.columns
-         Repeater{model:6;delegate:Rectangle{width:172;height:252;radius:16;color:w.card;Shimmer{x:8;y:8;width:156;height:156;cornerRadius:12}Shimmer{x:12;y:174;width:120;height:13;cornerRadius:6}Shimmer{x:12;y:196;width:80;height:11;cornerRadius:5}}}}
+         Repeater{model:6;delegate:Rectangle{Layout.fillWidth:true;Layout.preferredWidth:172;Layout.maximumWidth:216;height:252;radius:16;color:w.card;Shimmer{x:8;y:8;width:parent.width-16;height:156;cornerRadius:12}Shimmer{x:12;y:174;width:Math.min(120,parent.width-24);height:13;cornerRadius:6}Shimmer{x:12;y:196;width:Math.min(80,parent.width-24);height:11;cornerRadius:5}}}}
         RowLayout{Layout.fillWidth:true;visible:musicbox.forYou.length===0&&!musicbox.forYouLoading&&musicbox.forYouMode==="offline";spacing:10;Label{Layout.fillWidth:true;text:qsTr("No se pudieron cargar las recomendaciones. Revisa tu conexión.");color:w.muted;wrapMode:Text.WordWrap}CenterButton{text:qsTr("Reintentar");onClicked:musicbox.refreshForYou();background:Rectangle{radius:22;color:parent.hovered?(musicbox.darkMode?Mb.Theme.adaptiveColor("#292B31"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card;border.width:1;border.color:w.line}}}}
        ColumnLayout{Layout.fillWidth:true;visible:musicbox.topCollections.length>0&&!musicbox.homeLoading;opacity:musicbox.homeLoading?0:1;Behavior on opacity{NumberAnimation{duration:420;easing.type:Easing.OutCubic}}spacing:10;Label{text:qsTr("Tus carpetas más escuchadas");color:w.fg;font.pixelSize:17;font.bold:true}ListView{Layout.fillWidth:true;Layout.preferredHeight:96;orientation:ListView.Horizontal;spacing:10;clip:true;model:musicbox.topCollections;delegate:Rectangle{width:210;height:88;radius:16;color:collectionMouse.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#292B31"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card;RowLayout{anchors.fill:parent;anchors.margins:10;RoundedArtwork{Layout.preferredWidth:58;Layout.preferredHeight:58;radius:10;color:Mb.Theme.adaptiveColor("#283140");clip:true;Image{id:collectionCover;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:12;visible:collectionCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!modelData.thumbnail;source:"icons/music.svg";size:21}}ColumnLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:modelData.name;color:w.fg;font.bold:true;elide:Text.ElideRight}Label{Layout.fillWidth:true;text:modelData.subtitle;color:w.muted;font.pixelSize:11;elide:Text.ElideRight}}}MouseArea{id:collectionMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:{w.page=1;w.libraryFolder=modelData.name;musicbox.setLibraryFolder(modelData.name)}}}}}
        ColumnLayout{Layout.fillWidth:true;visible:musicbox.recentPlayed.length>0&&!musicbox.homeLoading;opacity:musicbox.homeLoading?0:1;Behavior on opacity{NumberAnimation{duration:420;easing.type:Easing.OutCubic}}spacing:10;Label{text:qsTr("Escuchadas recientemente");color:w.fg;font.pixelSize:17;font.bold:true}ListView{Layout.fillWidth:true;Layout.preferredHeight:154;orientation:ListView.Horizontal;spacing:12;clip:true;model:musicbox.recentPlayed;delegate:Item{width:126;height:150;RoundedArtwork{anchors.top:parent.top;width:126;height:112;radius:12;color:w.card;clip:true;Image{id:recentCover;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:15;visible:recentCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!modelData.thumbnail;source:"icons/music.svg";size:28}}Label{anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.topMargin:118;text:modelData.title;color:w.fg;font.bold:true;font.pixelSize:12;elide:Text.ElideRight}MouseArea{anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:musicbox.playTrack(modelData)}}}}
@@ -491,7 +575,7 @@ ApplicationWindow {
       Rectangle{id:artistPage;anchors.fill:parent;z:20;visible:musicbox.artistOpen;color:w.color;opacity:visible?1:0;Behavior on opacity{NumberAnimation{duration:160}}
        MouseArea{anchors.fill:parent;acceptedButtons:Qt.AllButtons;onWheel:function(wheel){wheel.accepted=true}}
        ScrollView{id:artistScroll;anchors.fill:parent;clip:true;contentWidth:availableWidth;ScrollBar.vertical:SolidBar{policy:ScrollBar.AsNeeded}
-        ColumnLayout{width:artistScroll.availableWidth-(w.width<980?44:68);x:w.width<980?22:34;spacing:22
+        ColumnLayout{width:artistScroll.availableWidth-(contentStack.width<640?36:(contentStack.width<880?44:68));x:contentStack.width<640?18:(contentStack.width<880?22:34);spacing:22
          Item{Layout.preferredHeight:12}
          RowLayout{Layout.fillWidth:true;spacing:18
           IconButton{iconSource:"icons/back.svg";iconSize:20;implicitWidth:44;implicitHeight:44;ToolTip.visible:hovered;ToolTip.text:qsTr("Volver");onClicked:musicbox.closeArtist()}
@@ -526,7 +610,7 @@ ApplicationWindow {
       Rectangle{id:albumPage;anchors.fill:parent;z:30;visible:musicbox.albumOpen;color:w.color;opacity:visible?1:0;Behavior on opacity{NumberAnimation{duration:160}}
        MouseArea{anchors.fill:parent;acceptedButtons:Qt.AllButtons;onWheel:function(wheel){wheel.accepted=true}}
        ScrollView{id:albumScroll;anchors.fill:parent;clip:true;contentWidth:availableWidth;ScrollBar.vertical:SolidBar{policy:ScrollBar.AsNeeded}
-        ColumnLayout{width:albumScroll.availableWidth-(w.width<980?44:68);x:w.width<980?22:34;spacing:20
+        ColumnLayout{width:albumScroll.availableWidth-(contentStack.width<640?36:(contentStack.width<880?44:68));x:contentStack.width<640?18:(contentStack.width<880?22:34);spacing:20
          Item{Layout.preferredHeight:12}
          RowLayout{Layout.fillWidth:true;spacing:18
           IconButton{iconSource:"icons/back.svg";iconSize:20;implicitWidth:44;implicitHeight:44;ToolTip.visible:hovered;ToolTip.text:qsTr("Volver");onClicked:musicbox.closeAlbum()}
@@ -548,10 +632,10 @@ ApplicationWindow {
      ColumnLayout{anchors.fill:parent;anchors.margins:20;anchors.bottomMargin:8;spacing:12
       RowLayout{Layout.fillWidth:true;spacing:8
        IconButton{visible:w.collectionKind()!=="";iconSource:"icons/previous.svg";iconSize:16;Accessible.name:qsTr("Volver");ToolTip.visible:hovered;ToolTip.text:qsTr("Volver");onClicked:w.closeLibraryCollection()}
-       ColumnLayout{Layout.maximumWidth:Math.max(200,w.width-610);spacing:1
+       ColumnLayout{Layout.maximumWidth:Math.max(120,contentStack.width-260);spacing:1
         Label{objectName:"libraryContextLabel";visible:w.collectionKind()!=="";text:w.collectionKind()==="playlist"?qsTr("PLAYLIST"):qsTr("CARPETA");color:w.accent;font.pixelSize:10;font.bold:true;font.letterSpacing:1.4}
         Heading{objectName:"libraryHeading";Layout.fillWidth:true;text:w.collectionName()||(w.libraryFilter==="playlists"?"Playlists":(w.libraryFilter==="folders"?qsTr("Carpetas"):qsTr("Mi música")));elide:Text.ElideRight}
-        Label{objectName:"libraryCollectionCount";visible:w.collectionKind()!=="";text:musicbox.library.length+(musicbox.library.length===1?qsTr(" canción"):qsTr(" canciones"));color:w.muted;font.pixelSize:11}
+        Label{objectName:"libraryCollectionCount";visible:w.collectionKind()!=="";readonly property int totalPlays:{var s=0;var arr=musicbox.library||[];for(var i=0;i<arr.length;i++)s+=(arr[i].clicks||0);return s}text:musicbox.library.length+(musicbox.library.length===1?qsTr(" canción"):qsTr(" canciones"))+(totalPlays>0?"  ·  🎧 "+totalPlays:"");color:w.muted;font.pixelSize:11}
        }
        Item{Layout.fillWidth:true}
        IconButton{objectName:"previousCollectionButton";visible:w.collectionKind()!=="";enabled:w.adjacentCollection(-1)!=="";iconSource:"icons/prev_page.svg";iconSize:16;Accessible.name:w.collectionKind()==="playlist"?qsTr("Playlist anterior"):qsTr("Carpeta anterior");ToolTip.visible:hovered;ToolTip.text:Accessible.name;onClicked:w.navigateAdjacentCollection(-1)}
@@ -581,7 +665,7 @@ ApplicationWindow {
        Behavior on reveal{NumberAnimation{duration:230;easing.type:Easing.OutCubic}}
        ColumnLayout{id:controlsContent;width:parent.width;spacing:8;y:-12*(1-collectionControls.reveal)
       Rectangle{objectName:"librarySearchCard";Layout.fillWidth:true;height:60;radius:16;color:w.card;border.width:1;border.color:librarySearch.activeFocus?w.accent:"transparent";Behavior on border.color{ColorAnimation{duration:140}}RowLayout{anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:7;spacing:8;Icon{source:"icons/search.svg";size:18}CenterField{id:librarySearch;embedded:true;Layout.fillWidth:true;placeholderText:qsTr("Buscar en tu música");onTextChanged:if(!w.synchronizingLibrarySearch)musicbox.setLibraryQuery(text)}IconButton{visible:librarySearch.text.length;iconSource:"icons/close.svg";iconSize:16;onClicked:librarySearch.clear()}}}
-      RowLayout{Layout.fillWidth:true;spacing:8;Chip{text:qsTr("Canciones");value:"songs"}Chip{text:"Playlists";value:"playlists"}Chip{text:qsTr("Carpetas");value:"folders"}Item{Layout.fillWidth:true}Item{id:sortPill;objectName:"librarySortButton";visible:!(w.libraryFilter==="playlists"&&w.libraryPlaylist==="")&&!(w.libraryFilter==="folders"&&w.libraryFolder===""&&w.libraryPlaylist==="");Layout.preferredWidth:sortRow.implicitWidth+24;Layout.preferredHeight:36;Accessible.role:Accessible.Button;Accessible.name:qsTr("Ordenar");Rectangle{anchors.fill:parent;radius:18;color:sortMouse.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#292B31"):Mb.Theme.adaptiveColor("#E6EBF2")):w.card;border.width:1;border.color:musicbox.darkMode?Mb.Theme.adaptiveColor("#32343B"):Mb.Theme.adaptiveColor("#D7DCE4")}RowLayout{id:sortRow;anchors.centerIn:parent;spacing:6;Icon{source:"icons/sort.svg";size:15}Label{text:w.sortLabel(musicbox.librarySort,musicbox.librarySortAscending);color:sortMouse.containsMouse?w.fg:w.muted;font.pixelSize:12}}MouseArea{id:sortMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:sortMenu.popup(sortPill,0,sortPill.height+4)}Menu{id:sortMenu;background:Rectangle{implicitWidth:220;radius:14;color:w.panel;border.width:1;border.color:w.line}Repeater{model:w.sortModes;MenuItem{readonly property bool current:modelData===musicbox.librarySort;text:(current?"✓  ":"      ")+w.sortLabel(modelData,current?musicbox.librarySortAscending:true);onTriggered:musicbox.setLibrarySort(modelData,current?!musicbox.librarySortAscending:true)}}}}Label{text:w.libraryFilter==="playlists"&&w.libraryPlaylist===""?(musicbox.playlists.length+(musicbox.playlists.length===1?qsTr(" playlist"):qsTr(" playlists"))):(w.libraryFilter==="folders"&&w.libraryFolder===""&&w.libraryPlaylist===""?(musicbox.folders.length+(musicbox.folders.length===1?qsTr(" carpeta"):qsTr(" carpetas"))):(musicbox.library.length+(musicbox.library.length===1?qsTr(" canción"):qsTr(" canciones"))));color:w.muted;font.pixelSize:12}}
+      RowLayout{Layout.fillWidth:true;spacing:8;Chip{text:qsTr("Canciones");value:"songs"}Chip{text:"Playlists";value:"playlists"}Chip{text:qsTr("Carpetas");value:"folders"}Item{Layout.fillWidth:true}Item{id:sortPill;objectName:"librarySortButton";readonly property bool compactSort:contentStack.width<480;visible:!(w.libraryFilter==="playlists"&&w.libraryPlaylist==="")&&!(w.libraryFilter==="folders"&&w.libraryFolder===""&&w.libraryPlaylist==="");Layout.preferredWidth:compactSort?36:(sortRow.implicitWidth+26);Layout.preferredHeight:36;Accessible.role:Accessible.Button;Accessible.name:qsTr("Ordenar");ToolTip.visible:sortMouse.containsMouse&&compactSort;ToolTip.text:w.sortLabel(musicbox.librarySort,musicbox.librarySortAscending);Rectangle{anchors.fill:parent;radius:18;color:sortMouse.containsMouse?Mb.Theme.cardHover:w.card;border.width:1;border.color:w.line;Behavior on color{ColorAnimation{duration:120}}}RowLayout{id:sortRow;anchors.centerIn:parent;spacing:6;Icon{source:"icons/sort.svg";size:15}Label{visible:!sortPill.compactSort;text:w.sortLabel(musicbox.librarySort,musicbox.librarySortAscending);color:sortMouse.containsMouse?w.fg:w.muted;font.pixelSize:12;font.bold:true}}MouseArea{id:sortMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:sortMenu.popup(sortPill,0,sortPill.height+4)}Menu{id:sortMenu;background:Rectangle{implicitWidth:220;radius:14;color:w.panel;border.width:1;border.color:w.line}Repeater{model:w.sortModes;MenuItem{readonly property bool current:modelData===musicbox.librarySort;text:(current?"✓  ":"      ")+w.sortLabel(modelData,current?musicbox.librarySortAscending:true);onTriggered:musicbox.setLibrarySort(modelData,current?!musicbox.librarySortAscending:true)}}}}Label{visible:contentStack.width>=540;text:w.libraryFilter==="playlists"&&w.libraryPlaylist===""?(musicbox.playlists.length+(musicbox.playlists.length===1?qsTr(" playlist"):qsTr(" playlists"))):(w.libraryFilter==="folders"&&w.libraryFolder===""&&w.libraryPlaylist===""?(musicbox.folders.length+(musicbox.folders.length===1?qsTr(" carpeta"):qsTr(" carpetas"))):(musicbox.library.length+(musicbox.library.length===1?qsTr(" canción"):qsTr(" canciones"))));color:w.muted;font.pixelSize:12}}
       RowLayout {
        objectName:"playlistTools"
        Layout.fillWidth:true
@@ -589,7 +673,7 @@ ApplicationWindow {
        spacing:6
        Mb.ArtistFilter {
         objectName:"playlistArtistFilter"
-        Layout.maximumWidth:260
+        Layout.maximumWidth:Math.min(260,Math.max(130,contentStack.width-120))
         artists:musicbox.libraryArtists
         selectedArtist:musicbox.libraryArtist
         artistPhotos:musicbox.artistPhotos
@@ -608,7 +692,7 @@ ApplicationWindow {
         onClicked:musicbox.setLibraryArtist("")
        }
        Item{Layout.fillWidth:true}
-       AutoDownloadPill{objectName:"playlistAutoDownload";section:w.libraryPlaylist!==""?("playlist:"+w.libraryPlaylist):""}
+       AutoDownloadPill{objectName:"playlistAutoDownload";compact:contentStack.width<480;section:w.libraryPlaylist!==""?("playlist:"+w.libraryPlaylist):""}
       }
       Mb.PlaylistSuggestions {
        objectName:"playlistSuggestions"
@@ -629,8 +713,8 @@ ApplicationWindow {
       }
        }
       }
-      ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true;visible:w.libraryFilter==="folders"&&w.libraryFolder===""&&w.libraryPlaylist==="";spacing:8;Label{Layout.fillWidth:true;Layout.topMargin:40;visible:musicbox.folders.length===0;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;text:qsTr("No hay carpetas todavía. Agrega una carpeta de música en Configuración.");color:w.muted}Item{Layout.fillWidth:true;Layout.fillHeight:true;visible:musicbox.folders.length===0}GridView{id:foldersGrid;visible:musicbox.folders.length>0;Layout.fillWidth:true;Layout.fillHeight:true;cellWidth:210;cellHeight:210;clip:true;model:musicbox.folders;delegate:Rectangle{width:196;height:196;radius:18;color:folderMouse.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#292B31"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card;border.width:w.libraryFolder===modelData.name?1:0;border.color:w.accent;ColumnLayout{anchors.fill:parent;anchors.margins:12;spacing:8;RoundedArtwork{Layout.fillWidth:true;Layout.preferredHeight:116;radius:12;color:Mb.Theme.adaptiveColor("#283140");clip:true;Image{id:folderCover;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:11;visible:folderCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!modelData.thumbnail;source:"icons/music.svg";size:20}}ColumnLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:modelData.name;color:w.fg;font.bold:true;elide:Text.ElideRight}Label{text:modelData.subtitle+(modelData.clicks>0?"  ·  🎧 "+modelData.clicks:"");color:w.muted;font.pixelSize:11}}}MouseArea{id:folderMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:w.openLibraryCollection("folder",modelData.name)}}}}
-      GridView{id:playlistsGrid;objectName:"playlistsGrid";property int dragTarget:-1;visible:w.libraryFilter==="playlists"&&w.libraryPlaylist==="";Layout.fillWidth:true;Layout.fillHeight:true;cellWidth:210;cellHeight:210;clip:true;model:musicbox.visiblePlaylists;delegate:Item{id:playlistSlot;width:196;height:196;z:plHover.held?10:0;Rectangle{id:playlistCard;width:196;height:196;radius:18;color:plHover.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#25282E"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card;border.width:playlistsGrid.dragTarget===index?1:0;border.color:playlistsGrid.dragTarget===index?w.accent:(musicbox.darkMode?Mb.Theme.adaptiveColor("#2C2F36"):Mb.Theme.adaptiveColor("#D5DCE6"));ToolTip.visible:plHover.containsMouse&&!plHover.held;ToolTip.delay:900;ToolTip.text:qsTr("Mantén pulsado y arrastra para ordenar");ColumnLayout{anchors.fill:parent;anchors.margins:12;spacing:8;RoundedArtwork{Layout.fillWidth:true;Layout.preferredHeight:116;radius:12;color:Mb.Theme.adaptiveColor("#242A35");clip:true;Image{id:playlistCover;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:12;visible:playlistCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!modelData.thumbnail;source:"icons/playlist.svg";size:34}}RowLayout{Layout.fillWidth:true;ColumnLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:modelData.name;color:w.fg;font.bold:true;font.pixelSize:13;elide:Text.ElideRight}Label{Layout.fillWidth:true;text:(modelData.description||modelData.subtitle)+(modelData.clicks>0?"  ·  🎧 "+modelData.clicks:"");color:w.muted;font.pixelSize:11;elide:Text.ElideRight}}IconButton{id:playlistCardMore;iconSource:"icons/more.svg";iconSize:16;Accessible.name:qsTr("Opciones de playlist");ToolTip.visible:hovered;ToolTip.text:Accessible.name;onClicked:playlistActionsMenu.openFor(playlistCardMore,modelData.name)}}}MouseArea{id:plHover;objectName:"playlistDragArea";property string playlistName:modelData.name;property bool held:false;property bool suppressClick:false;anchors.fill:parent;anchors.rightMargin:36;hoverEnabled:true;cursorShape:held?Qt.ClosedHandCursor:Qt.PointingHandCursor;preventStealing:held;drag.target:held?playlistCard:null;drag.axis:Drag.XAndYAxis;onPressed:suppressClick=false;onPressAndHold:{held=true;suppressClick=true}onPositionChanged:function(mouse){if(held){var point=mapToItem(playlistsGrid.contentItem,mouse.x,mouse.y);playlistsGrid.dragTarget=playlistsGrid.indexAt(point.x,point.y)}}onReleased:{var moved=held;var destination=playlistsGrid.dragTarget;var sourceName=modelData.name;var targetName=destination>=0&&destination<musicbox.visiblePlaylists.length?musicbox.visiblePlaylists[destination].name:"";held=false;playlistCard.x=0;playlistCard.y=0;playlistsGrid.dragTarget=-1;if(moved&&targetName!==""&&sourceName!==targetName)Qt.callLater(function(){musicbox.movePlaylist(sourceName,targetName)})}onCanceled:{held=false;playlistCard.x=0;playlistCard.y=0;playlistsGrid.dragTarget=-1}onClicked:if(!suppressClick)w.openLibraryCollection("playlist",modelData.name)}}}ScrollBar.vertical:SolidBar{}Empty{visible:parent.count===0;emptyTitle:qsTr("No hay playlists todavía");detailText:qsTr("Crea una con el botón + o agrega canciones desde cualquier vista")}}
+      ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true;visible:w.libraryFilter==="folders"&&w.libraryFolder===""&&w.libraryPlaylist==="";spacing:8;Label{Layout.fillWidth:true;Layout.topMargin:40;visible:musicbox.folders.length===0;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;text:qsTr("No hay carpetas todavía. Agrega una carpeta de música en Configuración.");color:w.muted}Item{Layout.fillWidth:true;Layout.fillHeight:true;visible:musicbox.folders.length===0}GridView{id:foldersGrid;readonly property int cols:Math.max(1,Math.floor(Math.max(1,width)/172));visible:musicbox.folders.length>0;Layout.fillWidth:true;Layout.fillHeight:true;cellWidth:Math.floor(Math.max(172,width)/cols);cellHeight:210;clip:true;model:musicbox.folders;delegate:Rectangle{width:Math.max(140,foldersGrid.cellWidth-14);height:196;radius:18;color:folderMouse.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#292B31"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card;border.width:w.libraryFolder===modelData.name?1:0;border.color:w.accent;ColumnLayout{anchors.fill:parent;anchors.margins:12;spacing:8;RoundedArtwork{Layout.fillWidth:true;Layout.preferredHeight:116;radius:12;color:Mb.Theme.adaptiveColor("#283140");clip:true;Image{id:folderCover;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:11;visible:folderCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!modelData.thumbnail;source:"icons/music.svg";size:20}}ColumnLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:modelData.name;color:w.fg;font.bold:true;elide:Text.ElideRight}Label{text:modelData.subtitle+(modelData.clicks>0?"  ·  🎧 "+modelData.clicks:"");color:w.muted;font.pixelSize:11}}}MouseArea{id:folderMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:w.openLibraryCollection("folder",modelData.name)}}}}
+      GridView{id:playlistsGrid;objectName:"playlistsGrid";readonly property int cols:Math.max(1,Math.floor(Math.max(1,width)/172));property int dragTarget:-1;visible:w.libraryFilter==="playlists"&&w.libraryPlaylist==="";Layout.fillWidth:true;Layout.fillHeight:true;cellWidth:Math.floor(Math.max(172,width)/cols);cellHeight:210;clip:true;model:musicbox.visiblePlaylists;delegate:Item{id:playlistSlot;width:Math.max(140,playlistsGrid.cellWidth-14);height:196;z:plHover.held?10:0;Rectangle{id:playlistCard;width:parent.width;height:196;radius:18;color:plHover.containsMouse?(musicbox.darkMode?Mb.Theme.adaptiveColor("#25282E"):Mb.Theme.adaptiveColor("#E7EDF5")):w.card;border.width:playlistsGrid.dragTarget===index?1:0;border.color:playlistsGrid.dragTarget===index?w.accent:(musicbox.darkMode?Mb.Theme.adaptiveColor("#2C2F36"):Mb.Theme.adaptiveColor("#D5DCE6"));ToolTip.visible:plHover.containsMouse&&!plHover.held;ToolTip.delay:900;ToolTip.text:qsTr("Mantén pulsado y arrastra para ordenar");ColumnLayout{anchors.fill:parent;anchors.margins:12;spacing:8;RoundedArtwork{Layout.fillWidth:true;Layout.preferredHeight:116;radius:12;color:Mb.Theme.adaptiveColor("#242A35");clip:true;Image{id:playlistCover;anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}Shimmer{anchors.fill:parent;cornerRadius:12;visible:playlistCover.status===Image.Loading}Icon{anchors.centerIn:parent;visible:!modelData.thumbnail;source:"icons/playlist.svg";size:34}}RowLayout{Layout.fillWidth:true;ColumnLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:modelData.name;color:w.fg;font.bold:true;font.pixelSize:13;elide:Text.ElideRight}Label{Layout.fillWidth:true;text:(modelData.description||modelData.subtitle)+(modelData.clicks>0?"  ·  🎧 "+modelData.clicks:"");color:w.muted;font.pixelSize:11;elide:Text.ElideRight}}IconButton{id:playlistCardMore;iconSource:"icons/more.svg";iconSize:16;Accessible.name:qsTr("Opciones de playlist");ToolTip.visible:hovered;ToolTip.text:Accessible.name;onClicked:playlistActionsMenu.openFor(playlistCardMore,modelData.name)}}}MouseArea{id:plHover;objectName:"playlistDragArea";property string playlistName:modelData.name;property bool held:false;property bool suppressClick:false;anchors.fill:parent;anchors.rightMargin:36;hoverEnabled:true;cursorShape:held?Qt.ClosedHandCursor:Qt.PointingHandCursor;preventStealing:held;drag.target:held?playlistCard:null;drag.axis:Drag.XAndYAxis;onPressed:suppressClick=false;onPressAndHold:{held=true;suppressClick=true}onPositionChanged:function(mouse){if(held){var point=mapToItem(playlistsGrid.contentItem,mouse.x,mouse.y);playlistsGrid.dragTarget=playlistsGrid.indexAt(point.x,point.y)}}onReleased:{var moved=held;var destination=playlistsGrid.dragTarget;var sourceName=modelData.name;var targetName=destination>=0&&destination<musicbox.visiblePlaylists.length?musicbox.visiblePlaylists[destination].name:"";held=false;playlistCard.x=0;playlistCard.y=0;playlistsGrid.dragTarget=-1;if(moved&&targetName!==""&&sourceName!==targetName)Qt.callLater(function(){musicbox.movePlaylist(sourceName,targetName)})}onCanceled:{held=false;playlistCard.x=0;playlistCard.y=0;playlistsGrid.dragTarget=-1}onClicked:if(!suppressClick)w.openLibraryCollection("playlist",modelData.name)}}}ScrollBar.vertical:SolidBar{}Empty{visible:parent.count===0;emptyTitle:qsTr("No hay playlists todavía");detailText:qsTr("Crea una con el botón + o agrega canciones desde cualquier vista")}}
       ListView{id:libraryList;objectName:"libraryList";property real previousY:0;property real scrollTravel:0
        onContentYChanged:{var delta=contentY-previousY;previousY=contentY;if(w.collectionKind()===""||(collectionControls.reveal>.001&&collectionControls.reveal<.999))return;if(contentY<=originY+8){w.collectionToolsHidden=false;scrollTravel=0;return}if(Math.abs(delta)<.5)return;if(delta*scrollTravel<0)scrollTravel=0;scrollTravel+=delta;if(scrollTravel>28){w.collectionToolsHidden=true;scrollTravel=0}else if(scrollTravel< -20){w.collectionToolsHidden=false;scrollTravel=0}}
        visible:(w.libraryFilter!=="playlists"&&!(w.libraryFilter==="folders"&&w.libraryFolder===""))||w.libraryPlaylist!=="";Layout.fillWidth:true;Layout.fillHeight:true;rightMargin:4;model:musicbox.library;spacing:8;clip:true;delegate:RowItem{itemData:modelData;libraryRow:true}add:Transition{NumberAnimation{properties:"opacity,scale";from:.7;to:1;duration:180;easing.type:Easing.OutCubic}}remove:Transition{NumberAnimation{property:"opacity";to:0;duration:100}}move:Transition{NumberAnimation{properties:"x,y";duration:190;easing.type:Easing.OutCubic}}displaced:Transition{NumberAnimation{properties:"x,y";duration:190;easing.type:Easing.OutCubic}}ScrollBar.vertical:SolidBar{}Empty{objectName:"libraryEmptyState";visible:parent.count===0;emptyTitle:librarySearch.text.length>0||musicbox.libraryArtist!==""?qsTr("Sin canciones con estos filtros"):(w.libraryPlaylist==="Favoritos"?qsTr("Tus favoritas, en un solo lugar"):(w.libraryPlaylist!==""?qsTr("Playlist vacía"):qsTr("No hay canciones aquí")));detailText:librarySearch.text.length>0||musicbox.libraryArtist!==""?qsTr("Cambia el artista o la búsqueda"):(w.libraryPlaylist==="Favoritos"?qsTr("Marca canciones con el corazón para guardarlas aquí"):(w.libraryPlaylist!==""?qsTr("Agrega canciones a esta playlist desde el menú de 3 puntos"):qsTr("Prueba otra búsqueda o carpeta")))}}
@@ -682,7 +766,7 @@ ApplicationWindow {
      }
     }
     Dl.DownloadsPage{id:downloadsPage}
-    Item{ColumnLayout{anchors.fill:parent;anchors.margins:34;spacing:18;Heading{text:qsTr("Historial")}Mb.Card{Layout.fillWidth:true;Layout.fillHeight:true;Dl.HistoryPanel{anchors.fill:parent;anchors.margins:16;Component.onCompleted:downloads.historyRefresh()}}}}
+    Item{ColumnLayout{anchors.fill:parent;anchors.margins:contentStack.width<640?18:(contentStack.width<880?22:34);spacing:16;Heading{text:qsTr("Historial")}Mb.Card{Layout.fillWidth:true;Layout.fillHeight:true;Dl.HistoryPanel{anchors.fill:parent;anchors.margins:contentStack.width<520?10:16;Component.onCompleted:downloads.historyRefresh()}}}}
    }
 
 
@@ -701,10 +785,7 @@ ApplicationWindow {
       }
       ColumnLayout{Layout.fillWidth:true;spacing:3
        MarqueeLabel{objectName:"playerTitleMarquee";Layout.fillWidth:true;text:musicbox.currentTrack.title||"";color:w.fg;font.bold:true;font.pixelSize:14}
-       RowLayout{Layout.fillWidth:true;spacing:5
-        Icon{visible:musicbox.connectRemoteActive;source:musicbox.connectDeviceIcon;customColor:w.accent;size:12}
-        MarqueeLabel{objectName:"playerArtistMarquee";Layout.fillWidth:true;text:musicbox.connectRemoteActive?(musicbox.connectDeviceName+(musicbox.currentTrack.artist?" · "+musicbox.currentTrack.artist:"")):(musicbox.currentTrack.artist||"");color:musicbox.connectRemoteActive?w.accent:w.muted;font.pixelSize:12}
-       }
+       MarqueeLabel{objectName:"playerArtistMarquee";Layout.fillWidth:true;text:musicbox.currentTrack.artist||"";color:w.muted;font.pixelSize:12}
       }
       PlayerButton{iconSource:musicbox.currentFavorite?"icons/heart_filled.svg":"icons/heart.svg";iconColor:musicbox.currentFavorite?w.accent:w.muted;onClicked:musicbox.toggleFavorite()}
      }
@@ -724,7 +805,7 @@ ApplicationWindow {
      }
      RowLayout{spacing:2
       PlayerButton{objectName:"videoToggle";visible:musicbox.videoAvailable&&!musicbox.connectRemoteActive;iconSource:"icons/video.svg";iconColor:musicbox.videoMode?w.accent:w.muted;onClicked:{if(!musicbox.videoMode)w.expanded=true;musicbox.setVideoMode(!musicbox.videoMode)}}
-      PlayerButton{objectName:"lyricsToggle";visible:musicbox.lyrics.available&&!musicbox.connectRemoteActive;iconSource:"icons/lyrics.svg";iconColor:lyricsDrawer.opened?w.accent:w.muted;onClicked:musicbox.lyrics.toggle()}
+      PlayerButton{objectName:"lyricsToggle";visible:musicbox.lyrics.available;iconSource:"icons/lyrics.svg";iconColor:lyricsDrawer.opened?w.accent:w.muted;onClicked:musicbox.lyrics.toggle()}
       PlayerButton{iconSource:"icons/queue.svg";ToolTip.visible:hovered;ToolTip.text:qsTr("Cola");onClicked:queueDrawer.open()}
       Item{
        implicitWidth:36;implicitHeight:36
@@ -741,54 +822,102 @@ ApplicationWindow {
    }
  }
 
- Rectangle{id:sidePlayer;objectName:"sidePlayer";visible:w.sideLayout&&(Object.keys(musicbox.currentTrack).length>0||musicbox.connectRemoteActive);anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.right:parent.right;width:360;color:"transparent";readonly property var upcoming:(musicbox.queue||[]).slice(musicbox.queueIndex+1,musicbox.queueIndex+31);opacity:visible?1:0;Behavior on opacity{NumberAnimation{duration:180;easing.type:Easing.OutCubic}}
-  ColumnLayout{anchors.fill:parent;anchors.margins:22;spacing:14
-   ColumnLayout{Layout.fillWidth:true;spacing:14
-   RoundedArtwork{Layout.fillWidth:true;Layout.preferredHeight:Math.max(150,Math.min(340,sidePlayer.width-44));color:w.card;radius:18;clip:true
-    Image{anchors.fill:parent;source:musicbox.currentTrack.thumbnail||"";asynchronous:true;fillMode:Image.PreserveAspectCrop}
-    Mb.AnimatedArtwork{anchors.fill:parent;visible:w.active&&!musicbox.videoMode&&!musicbox.connectRemoteActive;track:musicbox.currentTrack}
+ Rectangle{id:sidePlayer;objectName:"sidePlayer";visible:w.sidePlayerVisible;anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.right:parent.right;anchors.rightMargin:w.sideDrawerWidth;width:w.effectiveSidePlayerWidth;color:w.color;readonly property var upcoming:musicbox.sideUpcoming||[];opacity:visible?1:0
+  Behavior on opacity{NumberAnimation{duration:180;easing.type:Easing.OutCubic}}
+  Behavior on anchors.rightMargin{enabled:w.sidePlayerDragWidth<0;NumberAnimation{duration:220;easing.type:Easing.OutCubic}}
+  Behavior on width{enabled:w.sidePlayerDragWidth<0;NumberAnimation{duration:220;easing.type:Easing.OutCubic}}
+  Rectangle{anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.left:parent.left;width:1;color:w.line;opacity:0.65}
+  Item{id:sidePlayerResizer;objectName:"sidePlayerResizer";anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.left:parent.left;width:10;z:30
+   Rectangle{anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.left:parent.left;width:3;color:w.accent;opacity:(resizerMouse.containsMouse||resizerMouse.pressed)?0.9:0;Behavior on opacity{NumberAnimation{duration:130}}}
+   MouseArea{id:resizerMouse;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.SplitHCursor;preventStealing:true
+    ToolTip.visible:containsMouse&&!pressed;ToolTip.delay:600;ToolTip.text:qsTr("Arrastra para ajustar el ancho (doble clic para restablecer)")
+    onPressed:w.sidePlayerDragWidth=sidePlayer.width
+    onPositionChanged:function(mouse){if(!pressed)return;var gx=mapToItem(w.contentItem,mouse.x,0).x;var raw=Math.round(w.width-w.sideDrawerWidth-gx);w.sidePlayerDragWidth=Math.max(w.sidePlayerMinWidth,Math.min(w.sidePlayerMaxWidth,raw))}
+    onReleased:{if(w.sidePlayerDragWidth>0)musicbox.setSidePlayerWidth(w.sidePlayerDragWidth);w.sidePlayerDragWidth=-1}
+    onCanceled:w.sidePlayerDragWidth=-1
+    onDoubleClicked:{w.sidePlayerDragWidth=-1;musicbox.setSidePlayerWidth(0)}
    }
-   ColumnLayout{Layout.fillWidth:true;spacing:2
-    Label{Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:musicbox.currentTrack.title||"";color:w.fg;font.bold:true;font.pixelSize:16}
-    Label{Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:musicbox.connectRemoteActive?(musicbox.connectDeviceName+(musicbox.currentTrack.artist?" · "+musicbox.currentTrack.artist:"")):(musicbox.currentTrack.artist||"");color:musicbox.connectRemoteActive?w.accent:w.muted;font.pixelSize:12}
+  }
+  ColumnLayout{anchors.fill:parent;anchors.leftMargin:20;anchors.rightMargin:18;anchors.topMargin:20;anchors.bottomMargin:16;spacing:12
+   ColumnLayout{Layout.fillWidth:true;spacing:12
+    RoundedArtwork{id:sideArt;readonly property real artSize:Math.max(164,Math.min(380,sidePlayer.width-56,w.height*0.36));Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:artSize;Layout.preferredHeight:artSize;color:w.card;radius:16;clip:true
+     Image{anchors.fill:parent;source:musicbox.currentTrack.thumbnail||"";asynchronous:true;fillMode:Image.PreserveAspectCrop}
+     Mb.AnimatedArtwork{anchors.fill:parent;visible:w.active&&!musicbox.videoMode&&!musicbox.connectRemoteActive;track:musicbox.currentTrack}
+    }
+    RowLayout{Layout.fillWidth:true;spacing:10
+     ColumnLayout{Layout.fillWidth:true;spacing:2
+      MarqueeLabel{objectName:"sideTitleMarquee";Layout.fillWidth:true;text:musicbox.currentTrack.title||"";color:w.fg;font.bold:true;font.pixelSize:16}
+      MarqueeLabel{objectName:"sideArtistMarquee";Layout.fillWidth:true;text:musicbox.currentTrack.artist||"";color:w.muted;font.pixelSize:12}
+     }
+     PlayerButton{iconSource:musicbox.currentFavorite?"icons/heart_filled.svg":"icons/heart.svg";iconColor:musicbox.currentFavorite?w.accent:w.muted;ToolTip.visible:hovered;ToolTip.text:musicbox.currentFavorite?qsTr("Quitar de favoritas"):qsTr("Agregar a favoritas");onClicked:musicbox.toggleFavorite()}
+    }
    }
-   }
-   ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredWidth:0;spacing:2
-    Label{visible:sidePlayer.upcoming.length>0;text:qsTr("A continuación");color:w.muted;font.pixelSize:10;font.capitalization:Font.AllUppercase;font.letterSpacing:0.7}
-    ListView{Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredWidth:0;clip:true;spacing:1;model:sidePlayer.upcoming
-     delegate: RowLayout{width:ListView.view.width;spacing:9
-      Rectangle{Layout.preferredWidth:30;Layout.preferredHeight:30;radius:7;color:w.card;clip:true
-       Image{anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}
-      }
-      ColumnLayout{Layout.fillWidth:true;spacing:0
-       Label{Layout.fillWidth:true;text:modelData.title||"";color:w.fg;font.pixelSize:12;elide:Text.ElideRight}
-       Label{Layout.fillWidth:true;text:modelData.artist||"";color:w.muted;font.pixelSize:10;elide:Text.ElideRight}
+   Rectangle{visible:sidePlayer.upcoming.length>0;Layout.fillWidth:true;Layout.preferredHeight:1;color:w.line;opacity:0.55}
+   ColumnLayout{visible:sidePlayer.upcoming.length>0;Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredWidth:0;spacing:6
+    RowLayout{Layout.fillWidth:true;spacing:6
+     Label{text:qsTr("A continuación");color:w.muted;font.pixelSize:11;font.bold:true;font.capitalization:Font.AllUppercase;font.letterSpacing:0.8}
+     Item{Layout.fillWidth:true}
+     Rectangle{visible:musicbox.shuffleOn;radius:9;color:Mb.Theme.accentSoft;implicitHeight:18;implicitWidth:shufBadge.implicitWidth+12
+      Label{id:shufBadge;anchors.centerIn:parent;text:qsTr("Aleatorio");color:w.accent;font.pixelSize:10;font.bold:true}
+     }
+     Rectangle{visible:musicbox.repeatMode>0;radius:9;color:Mb.Theme.accentSoft;implicitHeight:18;implicitWidth:repBadge.implicitWidth+12
+      Label{id:repBadge;anchors.centerIn:parent;text:musicbox.repeatMode===2?qsTr("Repetir canción"):qsTr("Repetir cola");color:w.accent;font.pixelSize:10;font.bold:true}
+     }
+    }
+    ListView{Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredWidth:0;clip:true;spacing:2;model:sidePlayer.upcoming
+     delegate:AbstractButton{id:sideUpRow;width:ListView.view.width;height:48;hoverEnabled:true
+      onClicked:{if(modelData.repeating){musicbox.seek(0);if(!musicbox.playing)musicbox.togglePlayback()}else{musicbox.playQueueIndex(modelData.queueIndex!==undefined?modelData.queueIndex:(musicbox.queueIndex+1+index))}}
+      background:Rectangle{radius:10;color:sideUpRow.down?Mb.Theme.accentSoft:(modelData.repeating?Mb.Theme.accentSoft:(sideUpRow.hovered?w.card:"transparent"));Behavior on color{ColorAnimation{duration:110}}}
+      contentItem:RowLayout{anchors.fill:parent;anchors.leftMargin:6;anchors.rightMargin:6;spacing:10
+       RoundedArtwork{Layout.preferredWidth:36;Layout.preferredHeight:36;radius:8;color:w.card;clip:true
+        Image{anchors.fill:parent;source:modelData.thumbnail||"";fillMode:Image.PreserveAspectCrop;asynchronous:true}
+       }
+       ColumnLayout{Layout.fillWidth:true;spacing:1
+        Label{Layout.fillWidth:true;text:modelData.title||"";color:modelData.repeating?w.accent:w.fg;font.pixelSize:12;font.weight:Font.Medium;elide:Text.ElideRight}
+        Label{Layout.fillWidth:true;text:modelData.artist||"";color:w.muted;font.pixelSize:11;elide:Text.ElideRight}
+       }
+       Image{visible:!!modelData.repeating;Layout.preferredWidth:15;Layout.preferredHeight:15;source:"icons/repeat_one.svg";sourceSize.width:30;sourceSize.height:30;layer.enabled:true;layer.effect:MultiEffect{colorization:1;colorizationColor:w.accent}}
       }
      }
     }
    }
-   RowLayout{Layout.alignment:Qt.AlignHCenter;spacing:6
-    PlayerButton{iconSource:musicbox.currentFavorite?"icons/heart_filled.svg":"icons/heart.svg";iconColor:musicbox.currentFavorite?w.accent:w.muted;onClicked:musicbox.toggleFavorite()}
-    PlayerButton{iconSource:"icons/shuffle.svg";iconColor:musicbox.shuffleOn?w.accent:w.muted;onClicked:musicbox.toggleShuffle()}
-    PlayerButton{iconSource:"icons/previous.svg";onClicked:musicbox.skip(-1)}
-    PlayerButton{implicitWidth:44;implicitHeight:44;iconColor:w.panel;iconSource:musicbox.playing?"icons/pause.svg":"icons/play.svg";onClicked:musicbox.togglePlayback();background:Rectangle{radius:22;color:w.fg}}
-    PlayerButton{iconSource:"icons/next.svg";onClicked:musicbox.skip(1)}
-    PlayerButton{iconSource:musicbox.repeatMode===2?"icons/repeat_one.svg":"icons/repeat.svg";iconColor:musicbox.repeatMode?w.accent:w.muted;onClicked:musicbox.cycleRepeat()}
-   }
-   RowLayout{Layout.fillWidth:true;spacing:8
-    Label{text:w.clock(musicbox.playerPosition);color:w.muted;font.pixelSize:10}
-    PlayerSlider{waveBar:true;fillGradient:true;Layout.fillWidth:true;from:0;to:Math.max(1,musicbox.playerDuration);value:musicbox.playerPosition;onMoved:musicbox.seek(value)}
-    Label{text:w.clock(musicbox.playerDuration);color:w.muted;font.pixelSize:10}
-   }
-   RowLayout{Layout.alignment:Qt.AlignHCenter;spacing:2
-    PlayerButton{visible:musicbox.videoAvailable&&!musicbox.connectRemoteActive;iconSource:"icons/video.svg";iconColor:musicbox.videoMode?w.accent:w.muted;onClicked:{if(!musicbox.videoMode)w.expanded=true;musicbox.setVideoMode(!musicbox.videoMode)}}
-    PlayerButton{visible:musicbox.lyrics.available&&!musicbox.connectRemoteActive;iconSource:"icons/lyrics.svg";iconColor:lyricsDrawer.opened?w.accent:w.muted;onClicked:musicbox.lyrics.toggle()}
-    PlayerButton{iconSource:"icons/queue.svg";onClicked:queueDrawer.open()}
-    PlayerButton{id:sideMoreButton;iconSource:"icons/more.svg";onClicked:playerTrackMenu.popup(sideMoreButton,0,-playerTrackMenu.implicitHeight)}
-    PlayerButton{iconSource:musicbox.muted||musicbox.volume===0?"icons/volume_muted.svg":"icons/volume.svg";onClicked:musicbox.toggleMute()}
-    PlayerSlider{Layout.preferredWidth:80;from:0;to:1;value:musicbox.volume;onMoved:musicbox.setVolume(value)}
+   Item{visible:sidePlayer.upcoming.length===0;Layout.fillHeight:true}
+   Rectangle{Layout.fillWidth:true;Layout.preferredHeight:1;color:w.line;opacity:0.55}
+   ColumnLayout{Layout.fillWidth:true;spacing:10
+    RowLayout{Layout.fillWidth:true;spacing:8
+     Label{text:w.clock(musicbox.playerPosition);color:w.muted;font.pixelSize:10}
+     PlayerSlider{waveBar:true;fillGradient:true;Layout.fillWidth:true;from:0;to:Math.max(1,musicbox.playerDuration);value:musicbox.playerPosition;onMoved:musicbox.seek(value)}
+     Label{text:w.clock(musicbox.playerDuration);color:w.muted;font.pixelSize:10}
+    }
+    RowLayout{Layout.alignment:Qt.AlignHCenter;spacing:10
+     PlayerButton{iconSource:"icons/shuffle.svg";iconColor:musicbox.shuffleOn?w.accent:w.muted;ToolTip.visible:hovered;ToolTip.text:qsTr("Aleatorio");onClicked:musicbox.toggleShuffle()}
+     PlayerButton{iconSource:"icons/previous.svg";ToolTip.visible:hovered;ToolTip.text:qsTr("Anterior");onClicked:musicbox.skip(-1)}
+     PlayerButton{implicitWidth:44;implicitHeight:44;busy:musicbox.playerLoading;enabled:!busy;iconColor:w.panel;iconSource:musicbox.playing?"icons/pause.svg":"icons/play.svg";onClicked:musicbox.togglePlayback();background:Rectangle{radius:22;color:w.fg}}
+     PlayerButton{iconSource:"icons/next.svg";ToolTip.visible:hovered;ToolTip.text:qsTr("Siguiente");onClicked:musicbox.skip(1)}
+     PlayerButton{iconSource:musicbox.repeatMode===2?"icons/repeat_one.svg":"icons/repeat.svg";iconColor:musicbox.repeatMode?w.accent:w.muted;ToolTip.visible:hovered;ToolTip.text:qsTr("Repetición");onClicked:musicbox.cycleRepeat()}
+    }
+    RowLayout{Layout.fillWidth:true;spacing:2
+     PlayerButton{implicitWidth:30;implicitHeight:30;iconSize:17;visible:musicbox.videoAvailable&&!musicbox.connectRemoteActive;iconSource:"icons/video.svg";iconColor:musicbox.videoMode?w.accent:w.muted;ToolTip.visible:hovered;ToolTip.text:qsTr("Ver video");onClicked:{if(!musicbox.videoMode)w.expanded=true;musicbox.setVideoMode(!musicbox.videoMode)}}
+     PlayerButton{implicitWidth:30;implicitHeight:30;iconSize:17;visible:musicbox.lyrics.available;iconSource:"icons/lyrics.svg";iconColor:w.sideLyricsOpen?w.accent:w.muted;ToolTip.visible:hovered;ToolTip.text:qsTr("Letra");onClicked:musicbox.lyrics.toggle()}
+     PlayerButton{implicitWidth:30;implicitHeight:30;iconSize:17;iconSource:"icons/queue.svg";iconColor:w.sideQueueOpen?w.accent:w.muted;ToolTip.visible:hovered;ToolTip.text:qsTr("Cola");onClicked:w.toggleQueuePanel()}
+     Item{implicitWidth:30;implicitHeight:30
+      PlayerButton{anchors.fill:parent;iconSize:17;iconSource:musicbox.connectDeviceIcon;iconColor:musicbox.connectRemoteActive?w.accent:(musicbox.connectOtherCount>0?w.fg:w.muted);ToolTip.visible:hovered;ToolTip.text:musicbox.connectRemoteActive?(qsTr("Escuchando en ")+musicbox.connectDeviceName):qsTr("Dispositivos");onClicked:connectPopup.visible?connectPopup.close():connectPopup.open()}
+      Rectangle{visible:musicbox.connectRemoteActive||musicbox.connectOtherCount>0;width:6;height:6;radius:3;color:w.accent;anchors.right:parent.right;anchors.top:parent.top;anchors.rightMargin:3;anchors.topMargin:3;border.width:1;border.color:w.color}
+     }
+     Item{Layout.fillWidth:true}
+     PlayerButton{implicitWidth:28;implicitHeight:28;iconSize:16;iconSource:musicbox.muted||musicbox.volume===0?"icons/volume_muted.svg":"icons/volume.svg";onClicked:musicbox.toggleMute()}
+     PlayerSlider{Layout.preferredWidth:Math.min(96,Math.max(48,sidePlayer.width-250));from:0;to:1;value:musicbox.volume;onMoved:musicbox.setVolume(value)}
+     PlayerButton{id:sideMoreButton;implicitWidth:30;implicitHeight:30;iconSize:17;iconSource:"icons/more.svg";ToolTip.visible:hovered;ToolTip.text:qsTr("Más opciones");onClicked:playerTrackMenu.popup(sideMoreButton,sideMoreButton.width-playerTrackMenu.implicitWidth,-playerTrackMenu.implicitHeight)}
+     PlayerButton{implicitWidth:30;implicitHeight:30;iconSize:17;iconSource:"icons/expand.svg";ToolTip.visible:hovered;ToolTip.text:qsTr("Ampliar reproductor");onClicked:w.expanded=true}
+    }
    }
   }
+ }
+
+ Rectangle{id:sideDrawerPanel;objectName:"sideDrawerPanel";visible:w.sideDrawerOpen;anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.right:parent.right;width:w.sideDrawerWidth;color:w.color;z:12;clip:true
+  Rectangle{anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.left:parent.left;width:1;color:w.line;opacity:0.65}
+  Mb.LyricsPanel{anchors.fill:parent;anchors.margins:18;visible:w.sideLyricsOpen&&musicbox.lyrics.available;onCloseRequested:{w.sideLyricsOpen=false;musicbox.lyrics.setOpen(false)}}
+  Mb.QueuePanel{anchors.fill:parent;anchors.margins:18;visible:w.sideQueueOpen;onCloseRequested:w.sideQueueOpen=false}
  }
 
  Rectangle {
@@ -887,7 +1016,7 @@ ApplicationWindow {
            }
            ColumnLayout{Layout.fillWidth:true;spacing:1
             Label{Layout.fillWidth:true;text:modelData.name;color:swRow.activePlaylist?w.accent:w.fg;font.bold:swRow.activePlaylist;font.pixelSize:13;elide:Text.ElideRight}
-            Label{Layout.fillWidth:true;text:modelData.subtitle||"";color:w.muted;font.pixelSize:11;elide:Text.ElideRight}
+            Label{Layout.fillWidth:true;text:(modelData.subtitle||"")+((modelData.plays||0)>0?" · 🎧 "+modelData.plays:"");color:w.muted;font.pixelSize:11;elide:Text.ElideRight}
            }
            Mb.Icon{visible:swRow.activePlaylist;name:"check";size:16;tint:w.accent}
           }
@@ -975,9 +1104,10 @@ ApplicationWindow {
  Popup{
   id:connectPopup;objectName:"connectPopup"
   parent:Overlay.overlay
-  x:Math.max(16,Math.min(w.width-width-20,w.width-width-96))
-  y:Math.max(20,w.height-height-(w.expanded?92:108))
+  x:Math.max(16,w.sideLayout&&!w.expanded?Math.min(w.width-width-16,w.width-w.sideDrawerWidth-width-16):Math.min(w.width-width-20,w.width-width-96))
+  y:Math.max(20,w.height-height-(w.expanded?92:(w.sideLayout?58:108)))
   width:320;padding:16;modal:false;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+  onOpened:musicbox.refreshConnect()
   enter:Transition{NumberAnimation{property:"opacity";from:0;to:1;duration:110;easing.type:Easing.OutCubic}}
   exit:Transition{NumberAnimation{property:"opacity";from:1;to:0;duration:90;easing.type:Easing.InCubic}}
   background:Rectangle{radius:16;color:w.panel;border.width:1;border.color:musicbox.darkMode?Mb.Theme.adaptiveColor("#303137"):Mb.Theme.adaptiveColor("#D8DDE5")}
@@ -1019,7 +1149,7 @@ ApplicationWindow {
 
  Drawer{id:queueDrawer;objectName:"queueDrawer";edge:Qt.RightEdge;width:Math.min(420,w.width*.45);height:w.height;modal:false;interactive:true;onOpened:if(lyricsDrawer.opened)lyricsDrawer.close();background:Rectangle{color:w.panel;border.color:musicbox.darkMode?Mb.Theme.adaptiveColor("#303137"):Mb.Theme.adaptiveColor("#D8DDE5")}Mb.QueuePanel{anchors.fill:parent;anchors.margins:18;onCloseRequested:queueDrawer.close()}}
  Drawer{id:lyricsDrawer;objectName:"lyricsDrawer";edge:Qt.RightEdge;width:Math.min(430,Math.max(320,w.width*.45));height:w.height;modal:false;interactive:true;onOpened:{if(queueDrawer.opened)queueDrawer.close();musicbox.lyrics.setOpen(true)}onClosed:musicbox.lyrics.setOpen(false);background:Rectangle{color:w.panel;border.color:musicbox.darkMode?Mb.Theme.adaptiveColor("#303137"):Mb.Theme.adaptiveColor("#D8DDE5")}Mb.LyricsPanel{anchors.fill:parent;anchors.margins:18;onCloseRequested:lyricsDrawer.close()}}
- Connections{target:musicbox.lyrics;function onChanged(){if(musicbox.lyrics.open&&!lyricsDrawer.opened&&!w.expanded){if(queueDrawer.opened)queueDrawer.close();lyricsDrawer.open()}else if(!musicbox.lyrics.open&&lyricsDrawer.opened){lyricsDrawer.close()}}}
+ Connections{target:musicbox.lyrics;function onChanged(){if(w.sideLayout&&!w.expanded){if(musicbox.lyrics.open&&!w.sideLyricsOpen){w.sideQueueOpen=false;w.sideLyricsOpen=true}else if(!musicbox.lyrics.open&&w.sideLyricsOpen){w.sideLyricsOpen=false}}else{if(musicbox.lyrics.open&&!lyricsDrawer.opened&&!w.expanded){if(queueDrawer.opened)queueDrawer.close();lyricsDrawer.open()}else if(!musicbox.lyrics.open&&lyricsDrawer.opened){lyricsDrawer.close()}}}}
  AppDialog{id:confirmAutoDlDialog;Overlay.modal:Mb.ModalBackdrop{sourceItem:applicationContent}property string sectionToDisable:"";anchors.centerIn:parent;width:370;modal:true;padding:0;topPadding:0;bottomPadding:0;leftPadding:0;rightPadding:0;background:Rectangle{radius:20;color:w.panel;border.width:1;border.color:w.line}contentItem:ColumnLayout{spacing:14;Item{height:8}Text{Layout.fillWidth:true;Layout.leftMargin:24;Layout.rightMargin:24;text:qsTr("¿Desactivar auto-descarga?");color:w.fg;font.pixelSize:18;font.bold:true}Text{Layout.fillWidth:true;Layout.leftMargin:24;Layout.rightMargin:24;text:qsTr("Si desactivas la auto-descarga, las canciones nuevas no se descargarán al agregarse.\nLas ya descargadas se mantendrán.");color:w.muted;font.pixelSize:13;wrapMode:Text.WordWrap;lineHeight:1.4}RowLayout{Layout.fillWidth:true;Layout.leftMargin:24;Layout.rightMargin:24;Layout.bottomMargin:18;spacing:10;Item{Layout.fillWidth:true}Button{text:qsTr("Cancelar");flat:true;onClicked:confirmAutoDlDialog.close()}CenterButton{implicitHeight:38;implicitWidth:110;text:qsTr("Desactivar");highlighted:true;onClicked:{musicbox.setAutoDownload(confirmAutoDlDialog.sectionToDisable,false);confirmAutoDlDialog.close()} background:Rectangle{radius:19;color:parent.down?Mb.Theme.accentPressed:(parent.hovered?Mb.Theme.accentHover:w.accent)}}}}}
  AppDialog{id:statisticsDialog;Overlay.modal:Mb.ModalBackdrop{sourceItem:applicationContent}objectName:"statisticsDialog";anchors.centerIn:parent;width:Math.min(720,w.width-60);height:Math.min(740,w.height-50);modal:true;padding:24
   property bool showPlaylists:false
@@ -1311,28 +1441,41 @@ ApplicationWindow {
   }
  }
  Rectangle{id:login;z:900;anchors.fill:parent;visible:!musicbox.authenticated;color:musicbox.darkMode?Mb.Theme.adaptiveColor("#0E1116"):"#F7F9FC"
-  RowLayout{anchors.centerIn:parent;spacing:56
-   Column{Layout.alignment:Qt.AlignVCenter;width:360;spacing:18
+  readonly property bool wideLogin: w.width >= 740
+  property bool narrowQrOpen: false
+  function ensureWideQr(){if(visible&&wideLogin&&musicbox.cloudConfigured&&musicbox.linkState===""&&!musicbox.authBusy)musicbox.startLinkLogin()}
+  function formatQrTimer(sec){var s=Math.max(0,sec);var m=Math.floor(s/60);var r=s%60;return m+":"+(r<10?"0":"")+r}
+  onVisibleChanged:{if(!visible)narrowQrOpen=false;ensureWideQr()}
+  onWideLoginChanged:{if(wideLogin)narrowQrOpen=false;ensureWideQr()}
+  Component.onCompleted:ensureWideQr()
+  RowLayout{anchors.centerIn:parent;spacing:48
+   Column{Layout.alignment:Qt.AlignVCenter;width:348;spacing:18;visible:login.wideLogin||!login.narrowQrOpen
     BrandMark{anchors.horizontalCenter:parent.horizontalCenter;width:92;height:92;animated:true}
     Text{anchors.horizontalCenter:parent.horizontalCenter;text:qsTr("Tu música, en todos lados");color:w.fg;font.pixelSize:25;font.bold:true}
     Text{width:parent.width;text:qsTr("Inicia sesión para sincronizar tu biblioteca, favoritos, playlists y preferencias.");color:w.muted;font.pixelSize:13;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;lineHeight:1.3}
     Button{id:googleLogin;anchors.horizontalCenter:parent.horizontalCenter;width:260;height:50;enabled:!musicbox.authBusy;hoverEnabled:true;onClicked:musicbox.signInGoogle();contentItem:Item{implicitWidth:loginRow.implicitWidth;implicitHeight:loginRow.implicitHeight;Row{id:loginRow;anchors.centerIn:parent;spacing:12;Image{objectName:"googleLogo";anchors.verticalCenter:parent.verticalCenter;width:20;height:20;source:"icons/google.svg";sourceSize.width:40;sourceSize.height:40;smooth:true}Text{anchors.verticalCenter:parent.verticalCenter;text:musicbox.authBusy?qsTr("Conectando…"):qsTr("Continuar con Google");color:w.fg;font.pixelSize:14;font.bold:true}}}background:Rectangle{radius:25;color:googleLogin.down?(musicbox.darkMode?Mb.Theme.adaptiveColor("#252A32"):Mb.Theme.adaptiveColor("#DCE6F3")):(googleLogin.hovered?(musicbox.darkMode?Mb.Theme.adaptiveColor("#20252D"):Mb.Theme.adaptiveColor("#E8F1FC")):w.panel);border.width:1;border.color:googleLogin.hovered?w.accent:(musicbox.darkMode?Mb.Theme.adaptiveColor("#343A45"):Mb.Theme.adaptiveColor("#D5DCE6"));Behavior on color{ColorAnimation{duration:140}}Behavior on border.color{ColorAnimation{duration:140}}}scale:down?.97:1;Behavior on scale{NumberAnimation{duration:100;easing.type:Easing.OutCubic}}}
-    Button{id:qrLogin;anchors.horizontalCenter:parent.horizontalCenter;width:260;height:44;visible:musicbox.linkState===""&&!musicbox.authBusy;hoverEnabled:true;onClicked:musicbox.startLinkLogin();contentItem:Item{implicitWidth:qrRow.implicitWidth;implicitHeight:qrRow.implicitHeight;Row{id:qrRow;anchors.centerIn:parent;spacing:10;Image{anchors.verticalCenter:parent.verticalCenter;width:18;height:18;source:"icons/scan.svg";sourceSize.width:36;sourceSize.height:36;smooth:true}Text{anchors.verticalCenter:parent.verticalCenter;text:qsTr("Iniciar sesión con QR");color:w.muted;font.pixelSize:13;font.bold:true}}}background:Rectangle{radius:22;color:"transparent";border.width:1;border.color:qrLogin.hovered?w.accent:w.line;Behavior on border.color{ColorAnimation{duration:120}}}}
+    Button{id:qrLogin;anchors.horizontalCenter:parent.horizontalCenter;width:260;height:44;visible:!login.wideLogin&&!login.narrowQrOpen&&!musicbox.authBusy;hoverEnabled:true;onClicked:{login.narrowQrOpen=true;if(musicbox.linkState===""||musicbox.linkState==="expired"||musicbox.linkState==="error")musicbox.startLinkLogin()}contentItem:Item{implicitWidth:qrRow.implicitWidth;implicitHeight:qrRow.implicitHeight;Row{id:qrRow;anchors.centerIn:parent;spacing:10;Image{anchors.verticalCenter:parent.verticalCenter;width:18;height:18;source:"icons/scan.svg";sourceSize.width:36;sourceSize.height:36;smooth:true}Text{anchors.verticalCenter:parent.verticalCenter;text:qsTr("Iniciar sesión con QR");color:w.muted;font.pixelSize:13;font.bold:true}}}background:Rectangle{radius:22;color:"transparent";border.width:1;border.color:qrLogin.hovered?w.accent:w.line;Behavior on border.color{ColorAnimation{duration:120}}}}
     BusyIndicator{anchors.horizontalCenter:parent.horizontalCenter;running:musicbox.authBusy;visible:running;width:28;height:28}
     Text{visible:musicbox.authError.length>0;width:parent.width;text:musicbox.authError;color:"#FF453A";font.pixelSize:11;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap}
     Text{width:parent.width;text:qsTr("Las descargas permanecen únicamente en este dispositivo.");color:w.muted;font.pixelSize:10;horizontalAlignment:Text.AlignHCenter}
    }
-   Rectangle{id:qrPanel;color:"transparent";Layout.alignment:Qt.AlignVCenter;width:320;height:panelColumn.height;visible:musicbox.linkState!==""
-   Column{id:panelColumn;width:320;spacing:14
-   Text{anchors.horizontalCenter:parent.horizontalCenter;text:qsTr("Inicia sesión con tu teléfono");color:w.fg;font.pixelSize:19;font.bold:true;horizontalAlignment:Text.AlignHCenter}
-   Text{width:parent.width;text:qsTr("Escanea el código con la cámara y apruébalo en MusicBox.");color:w.muted;font.pixelSize:12;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;lineHeight:1.25}
-   Rectangle{objectName:"linkQrBox";anchors.horizontalCenter:parent.horizontalCenter;width:236;height:236;radius:20;color:"#FFFFFF";visible:musicbox.linkQr.length>0
-   Image{objectName:"linkQrImage";anchors.fill:parent;anchors.margins:8;source:musicbox.linkQr;sourceSize.width:220;sourceSize.height:220;fillMode:Image.PreserveAspectFit;smooth:true;mipmap:true}}
-   BusyIndicator{anchors.horizontalCenter:parent.horizontalCenter;running:(musicbox.linkState==="starting"||musicbox.linkState==="waiting"||musicbox.linkState==="approved")&&musicbox.linkQr.length===0;visible:running;width:28;height:28}
-   Text{objectName:"linkCode";anchors.horizontalCenter:parent.horizontalCenter;visible:musicbox.linkCode.length>0;text:musicbox.linkCode;color:w.fg;font.pixelSize:21;font.bold:true;font.letterSpacing:6;font.family:"Consolas"}
-   Text{objectName:"linkStatus";width:parent.width;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;font.pixelSize:12;lineHeight:1.25;color:musicbox.linkError.length>0?"#FF453A":(musicbox.linkState==="approved"?"#32D74B":w.muted);text:musicbox.linkError.length>0?musicbox.linkError:(musicbox.linkState==="approved"?qsTr("Listo. Entrando…"):musicbox.linkState==="starting"?qsTr("Preparando el código…"):qsTr("Esperando que apruebes en el teléfono…"))}
-   Mb.PillButton{anchors.horizontalCenter:parent.horizontalCenter;text:qsTr("Cancelar");variant:"secondary";onClicked:musicbox.cancelLinkLogin()}
-   }
+   Rectangle{visible:login.wideLogin;Layout.preferredWidth:1;Layout.preferredHeight:290;Layout.alignment:Qt.AlignVCenter;color:w.line;opacity:0.65}
+   Rectangle{id:qrPanel;color:"transparent";Layout.alignment:Qt.AlignVCenter;width:300;height:panelColumn.height;visible:login.wideLogin||login.narrowQrOpen
+    Column{id:panelColumn;width:300;spacing:10
+     Text{anchors.horizontalCenter:parent.horizontalCenter;text:qsTr("Inicia sesión con tu teléfono");color:w.fg;font.pixelSize:17;font.bold:true;horizontalAlignment:Text.AlignHCenter}
+     Text{width:parent.width;text:qsTr("Escanea el código desde MusicBox en tu celular para entrar al instante.");color:w.muted;font.pixelSize:12;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;lineHeight:1.3}
+     Rectangle{objectName:"linkQrBox";anchors.horizontalCenter:parent.horizontalCenter;width:208;height:208;radius:20;color:musicbox.linkQr.length>0?"#FFFFFF":w.card;border.width:1;border.color:w.line;clip:true;Behavior on color{ColorAnimation{duration:200}}
+      Shimmer{anchors.fill:parent;cornerRadius:20;visible:musicbox.linkQr.length===0&&musicbox.linkState!=="expired"&&musicbox.linkState!=="error"}
+      Image{objectName:"linkQrImage";anchors.fill:parent;anchors.margins:10;source:musicbox.linkQr;sourceSize.width:200;sourceSize.height:200;fillMode:Image.PreserveAspectFit;smooth:true;mipmap:true;opacity:musicbox.linkQr.length>0?(musicbox.linkState==="expired"||musicbox.linkState==="error"?0.25:1):0;Behavior on opacity{NumberAnimation{duration:200}}}
+      Rectangle{anchors.fill:parent;color:Qt.rgba(0.06,0.07,0.09,0.62);visible:musicbox.linkState==="expired"||musicbox.linkState==="error"
+       Mb.PillButton{anchors.centerIn:parent;text:qsTr("Actualizar código");variant:"primary";implicitHeight:36;onClicked:musicbox.startLinkLogin()}
+      }
+     }
+     Text{objectName:"linkCode";anchors.horizontalCenter:parent.horizontalCenter;visible:musicbox.linkCode.length>0;text:musicbox.linkCode;color:w.fg;font.pixelSize:19;font.bold:true;font.letterSpacing:5;font.family:"Consolas"}
+     Text{objectName:"linkCountdown";anchors.horizontalCenter:parent.horizontalCenter;visible:musicbox.linkState==="waiting"||musicbox.linkState==="expired";font.pixelSize:12;font.bold:true;color:musicbox.linkState==="expired"?"#FF453A":(musicbox.linkRemaining<=20?"#FF9F0A":w.muted);text:musicbox.linkState==="expired"?qsTr("Código expirado"):qsTr("Expira en %1").arg(login.formatQrTimer(musicbox.linkRemaining))}
+     Text{objectName:"linkStatus";width:parent.width;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;font.pixelSize:12;lineHeight:1.25;color:musicbox.linkError.length>0?"#FF453A":(musicbox.linkState==="approved"?"#32D74B":w.muted);text:musicbox.linkError.length>0?musicbox.linkError:(musicbox.linkState==="approved"?qsTr("Listo. Entrando…"):musicbox.linkState==="starting"?qsTr("Generando código…"):musicbox.linkState==="waiting"?qsTr("Esperando aprobación en el teléfono…"):"")}
+     Mb.PillButton{visible:!login.wideLogin;anchors.horizontalCenter:parent.horizontalCenter;text:qsTr("Cancelar");variant:"secondary";onClicked:{login.narrowQrOpen=false;musicbox.cancelLinkLogin()}}
+    }
    }
   }
  }

@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import cl.arichard.descargador.NowPlayingActivity;
+import cl.arichard.descargador.data.DeviceConnectManager;
 import cl.arichard.descargador.data.PlaylistManager;
 import cl.arichard.descargador.model.SearchResult;
 import cl.arichard.descargador.model.Song;
@@ -29,9 +30,14 @@ public final class OnlineTrackMenu {
         if (list == null || index < 0 || index >= list.size()) return;
         List<Song> queue = new ArrayList<>();
         for (SearchResult item : list) queue.add(songOf(item));
-        PlayerManager player = PlayerManager.getInstance();
-        player.setPlaybackSource("artist", sourceName == null ? "" : sourceName);
-        player.playSong(queue.get(index), queue);
+        DeviceConnectManager connect = DeviceConnectManager.getInstance(activity);
+        if (connect.isControllingRemote()) {
+            connect.playSong(queue.get(index), queue, "artist", sourceName == null ? "" : sourceName);
+        } else {
+            PlayerManager player = PlayerManager.getInstance();
+            player.setPlaybackSource("artist", sourceName == null ? "" : sourceName);
+            player.playSong(queue.get(index), queue);
+        }
         SearchResult chosen = list.get(index);
         activity.startActivity(new Intent(activity, NowPlayingActivity.class)
                 .putExtra(NowPlayingActivity.EXTRA_VIDEO_ID, chosen.getId()).putExtra(NowPlayingActivity.EXTRA_URL, chosen.getUrl())
@@ -45,12 +51,12 @@ public final class OnlineTrackMenu {
         menu.getMenu().add(Tr.t("Agregar a playlist")).setOnMenuItemClickListener(item -> { addToPlaylist(activity, result); return true; });
         Song song = songOf(result);
         menu.getMenu().add(Tr.t("Reproducir a continuación")).setOnMenuItemClickListener(item -> {
-            PlayerManager.getInstance().enqueue(song, true);
+            DeviceConnectManager.getInstance(activity).enqueueSong(song, true);
             Toast.makeText(activity, Tr.t("Agregada a continuación"), Toast.LENGTH_SHORT).show();
             return true;
         });
         menu.getMenu().add(Tr.t("Agregar a la cola")).setOnMenuItemClickListener(item -> {
-            PlayerManager.getInstance().enqueue(song, false);
+            DeviceConnectManager.getInstance(activity).enqueueSong(song, false);
             Toast.makeText(activity, Tr.t("Agregada a la cola"), Toast.LENGTH_SHORT).show();
             return true;
         });

@@ -23,6 +23,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import cl.arichard.descargador.DescargadorApp;
 import cl.arichard.descargador.R;
+import cl.arichard.descargador.data.DeviceConnectManager;
 import cl.arichard.descargador.data.MusicScanner;
 import cl.arichard.descargador.data.PlaylistManager;
 import cl.arichard.descargador.model.Song;
@@ -42,11 +43,14 @@ import java.util.Set;
  * One editable queue shared by local music, online tracks and both players. It lives in a dialog (mini player
  * button) or inline, inside the full player's own bottom sheet that the user can pull up.
  */
-public final class QueueSheet implements PlayerManager.PlaybackListener {
+public final class QueueSheet implements PlayerManager.PlaybackListener, DeviceConnectManager.Listener {
     private final Activity activity;
     private final PlayerManager player = PlayerManager.getInstance();
+    private final DeviceConnectManager connect;
     private final boolean inline;
     private final QueueAdapter adapter = new QueueAdapter();
+    private List<Song> displayedQueue = new ArrayList<>();
+    private int displayedIndex = -1;
     private BottomSheetDialog dialog;
     private BottomSheetBehavior<?> behavior;
     private TextView heading, subheading, empty, autoplayStatus, hint;
@@ -93,6 +97,7 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
 
     private QueueSheet(Activity activity, boolean inline) {
         this.activity = activity;
+        this.connect = DeviceConnectManager.getInstance(activity);
         this.inline = inline;
     }
     private boolean revealed;
@@ -114,8 +119,13 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
         revealed = show;
         for (View view : revealable()) if (view != null) { view.animate().cancel(); view.setAlpha(show ? 1f : 0f); }
     }
-    public void detach() { player.removeListener(this); }
-    public void scrollToCurrent() { if (recycler != null) recycler.scrollToPosition(Math.max(0, player.getCurrentIndex())); }
+    public void detach() {
+        player.removeListener(this);
+        connect.removeListener(this);
+    }
+    public void scrollToCurrent() {
+        if (recycler != null) recycler.scrollToPosition(Math.max(0, connect.getDisplayQueueIndex()));
+    }
 
     private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
     private TextView text(String value, int size) {
@@ -139,7 +149,7 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
         behavior = dialog.getBehavior();
         root.getLayoutParams().height = Math.round(activity.getResources().getDisplayMetrics().heightPixels * .78f);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
-        dialog.setOnDismissListener(v -> player.removeListener(this));
+        dialog.setOnDismissListener(v -> detach());
         attach();
         dialog.show();
         scrollToCurrent();
@@ -156,16 +166,20 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
         labels.addView(title); labels.addView(detail);
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         autoplayToggle = new com.google.android.material.switchmaterial.SwitchMaterial(activity);
-        autoplayToggle.setChecked(player.isAutoplay());
+        autoplayToggle.setChecked(connect.isDisplayAutoplay());
         autoplayToggle.setContentDescription(Tr.t("Reproducción automática"));
-        autoplayToggle.setOnClickListener(view -> player.setAutoplay(autoplayToggle.isChecked()));
+        autoplayToggle.setOnClickListener(view -> connect.setAutoplay(autoplayToggle.isChecked()));
         row.setMinimumHeight(dp(48));
         row.setOnClickListener(view -> autoplayToggle.performClick());
         row.addView(autoplayToggle);
         return row;
     }
 
-    public void attach() { player.addListener(this); refresh(); }
+    public void attach() {
+        player.addListener(this);
+        connect.addListener(this);
+        refresh();
+    }
 
     /** The queue UI: header, list and footer actions. [close] adds a "Cerrar" button when it is not null. */
     private LinearLayout build(Runnable close) {
@@ -242,8 +256,15 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
             }
             @Override public boolean onMove(RecyclerView view, RecyclerView.ViewHolder from, RecyclerView.ViewHolder to) {
                 int a = from.getBindingAdapterPosition(), b = to.getBindingAdapterPosition();
-                if (a < 0 || b < 0) return false;
-                player.moveQueueItem(a, b); adapter.notifyItemMoved(a, b); return true;
+                if (a < 0 || b < 0 || a >= displayedQueue.size() || b >= displayedQueue.size()) return false;
+                Song moved = displayedQueue.remove(a);
+                displayedQueue.add(b, moved);
+                if (displayedIndex == a) displayedIndex = b;
+                else if (a < displayedIndex && b >= displayedIndex) displayedIndex--;
+                else if (b <= displayedIndex && displayedIndex < a) displayedIndex++;
+                connect.moveQueueItem(a, b);
+                adapter.notifyItemMoved(a, b);
+                return true;
             }
             @Override public void onSwiped(RecyclerView.ViewHolder holder, int direction) {}
             @Override public void onSelectedChanged(RecyclerView.ViewHolder holder, int state) {
@@ -264,7 +285,7 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
         LinearLayout.LayoutParams addParams = new LinearLayout.LayoutParams(0, dp(52), 1); addParams.setMargins(0, dp(8), dp(3), 0);
         LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(0, dp(52), 1); clearParams.setMargins(dp(3), dp(8), 0, 0);
         footer.addView(button(Tr.t("＋ Agregar"), this::chooseSongs), addParams);
-        footer.addView(button(Tr.t("Limpiar cola"), () -> player.clearUpcoming()), clearParams);
+        footer.addView(button(Tr.t("Limpiar cola"), connect::clearQueue), clearParams);
         root.addView(footer);
         return root;
     }
@@ -273,25 +294,32 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
         if (dragging || recycler == null) return;
         recycler.post(() -> {
             if (dragging) return;
+            boolean remoteMode = connect.isControllingRemote();
+            displayedQueue = new ArrayList<>(connect.getDisplayQueue());
+            displayedIndex = connect.getDisplayQueueIndex();
             adapter.notifyDataSetChanged();
-            List<Song> queue = player.getQueue();
-            int count = queue.size();
-            boolean autoplay = player.isAutoplay();
+            int count = displayedQueue.size();
+            boolean autoplay = connect.isDisplayAutoplay();
             autoplayToggle.setChecked(autoplay);
-            boolean searching = autoplay && player.isAutoplayLoading();
-            String error = autoplay ? player.getAutoplayError() : "";
+            boolean searching = !remoteMode && autoplay && player.isAutoplayLoading();
+            String error = (!remoteMode && autoplay) ? player.getAutoplayError() : "";
             autoplayStatus.setVisibility(searching || !error.isEmpty() ? View.VISIBLE : View.GONE);
             autoplayStatus.setText(searching ? Tr.t("Buscando canciones similares…") : error);
             autoplayStatus.setEnabled(!searching);
-            heading.setText(Tr.t("Cola · ") + count);
+            int displayTotal = Math.max(count, connect.getDisplayQueueTotal());
+            heading.setText(Tr.t("Cola · ") + displayTotal);
             empty.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
-            int next = player.getCurrentIndex() + 1;
+            int next = displayedIndex + 1;
             boolean hasNext = next > 0 && next < count;
+            if (!hasNext && connect.getDisplayRepeat() == 1 && count > 1) {
+                next = 0;
+                hasNext = true;
+            }
             subheading.setText(hasNext
-                    ? Tr.t("Siguiente: ") + queue.get(next).getTitle() : Tr.t("No hay más canciones en la cola"));
-            nextMeta.setText(hasNext ? nextDetail(queue.get(next)) : "");
+                    ? Tr.t("Siguiente: ") + displayedQueue.get(next).getTitle() : Tr.t("No hay más canciones en la cola"));
+            nextMeta.setText(hasNext ? nextDetail(displayedQueue.get(next)) : "");
             nextMeta.setVisibility(hasNext ? View.VISIBLE : View.GONE);
-            if (hasNext) CoverArtLoader.getInstance().loadSongCover(queue.get(next).getCoverPath(), nextCover);
+            if (hasNext) CoverArtLoader.getInstance().loadSongCover(displayedQueue.get(next).getCoverPath(), nextCover);
             else { nextCover.setTag(null); nextCover.setImageResource(R.drawable.bg_cover_fallback); }
         });
     }
@@ -302,6 +330,7 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
         String duration = song.getDuration() > 0 ? song.getFormattedDuration() : "";
         return artist.isEmpty() ? duration : duration.isEmpty() ? artist : artist + " · " + duration;
     }
+    @Override public void onConnectStateChanged() { refresh(); }
     @Override public void onQueueChanged() { refresh(); }
     @Override public void onTrackChanged(Song song) { refresh(); }
     @Override public void onPlaybackStateChanged(boolean playing) { refresh(); }
@@ -355,7 +384,7 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
         filter.run();
         new MaterialAlertDialogBuilder(activity).setTitle(choices.isEmpty() ? Tr.t("Agrega música o guarda canciones en una playlist") : Tr.t("Agregar a la cola"))
                 .setView(content).setNegativeButton(Tr.t("Cancelar"), null).setPositiveButton(Tr.t("Agregar"), (d, which) -> {
-                    for (Song song : choices) if (selected.contains(song.getPath())) player.enqueue(song, false);
+                    for (Song song : choices) if (selected.contains(song.getPath())) connect.enqueueSong(song, false);
                 }).show();
     }
 
@@ -382,15 +411,22 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
             return new QueueHolder(row, cover, title, remove, drag);
         }
         @Override public void onBindViewHolder(QueueHolder holder, int position) {
-            Song song = player.getQueue().get(position);
-            boolean active = position == player.getCurrentIndex();
+            if (position < 0 || position >= displayedQueue.size()) return;
+            Song song = displayedQueue.get(position);
+            boolean active = position == displayedIndex;
             holder.title.setText((active ? Tr.t("Ahora · ") : "") + song.getTitle() + "\n" + song.getArtist());
             holder.title.setTextColor(AccentColors.getColor(activity, active ? R.color.accent : R.color.text_primary));
             holder.itemView.setBackgroundResource(active ? R.drawable.bg_song_playing : 0);
             CoverArtLoader.getInstance().loadSongCover(song.getCoverPath(), holder.cover);
-            holder.itemView.setOnClickListener(v -> player.playQueueIndex(holder.getBindingAdapterPosition()));
+            holder.itemView.setOnClickListener(v -> {
+                int pos = holder.getBindingAdapterPosition();
+                if (pos >= 0) connect.playQueueIndex(pos);
+            });
             cl.arichard.descargador.util.SafeTap.installRowTap(holder.itemView);
-            holder.remove.setOnClickListener(v -> player.removeQueueItem(holder.getBindingAdapterPosition()));
+            holder.remove.setOnClickListener(v -> {
+                int pos = holder.getBindingAdapterPosition();
+                if (pos >= 0) connect.removeQueueItem(pos);
+            });
             holder.drag.setOnTouchListener((v, event) -> {
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     recycler.getParent().requestDisallowInterceptTouchEvent(true);
@@ -399,7 +435,7 @@ public final class QueueSheet implements PlayerManager.PlaybackListener {
                 return true;
             });
         }
-        @Override public int getItemCount() { return player.getQueue().size(); }
+        @Override public int getItemCount() { return displayedQueue.size(); }
     }
     private static class QueueHolder extends RecyclerView.ViewHolder {
         final ImageView cover; final TextView title, remove, drag;

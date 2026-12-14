@@ -83,8 +83,20 @@ function watchCloudAccount(uid){
       cloudBase=remote;localStorage.setItem('musicbox_cloud_base:'+uid,JSON.stringify(remote));
       if(changed&&state.activeView==='library'){
         const selected=activePlaylist;
-        if(selected&&!selected.kind){const updated=(await libraryData()).playlists.find(row=>row.id===selected.id);if(updated)await loadPlaylistView(updated);else await loadLibraryView('playlists');}
-        else await loadLibraryView(libraryFilter);
+        if(selected&&!selected.kind){
+          const updated=(await libraryData()).playlists.find(row=>row.id===selected.id);
+          if(updated){
+            const prevIds=(selected.tracks||[]).map(t=>t.id).join('\u0001');
+            const nextIds=(updated.tracks||[]).map(t=>t.id).join('\u0001');
+            const sameContent=prevIds===nextIds&&selected.name===updated.name&&(selected.description||'')===(updated.description||'')&&Boolean(selected.autoDownload)===Boolean(updated.autoDownload);
+            if(sameContent){
+              activePlaylist=updated;
+              window.refreshVisiblePlayCounts?.();
+            }else{
+              await loadPlaylistView(updated);
+            }
+          }else await loadLibraryView('playlists');
+        }else await loadLibraryView(libraryFilter);
       }
       if(JSON.stringify(incoming)!==JSON.stringify(remote))scheduleCloudSave();
     }).catch(()=>showToast('No se pudo actualizar la biblioteca. Revisa tu conexión.',{kind:'error',retry:()=>syncWithFirestore(uid,true)}));
@@ -93,9 +105,13 @@ function watchCloudAccount(uid){
 
 function installAccountSort(select,render){
   const natural=[...select.options].map(option=>option.text);
+  let lastSortKey=null;
   const update=()=>{
     if(!select.isConnected){document.removeEventListener('musicbox-account-preferences',update);return;}
-    const [mode,direction]=(localStorage.getItem('musicbox_library_sort')||'default:1').split(':');select.value=mode;
+    const raw=localStorage.getItem('musicbox_library_sort')||'default:1';
+    if(raw===lastSortKey)return;
+    lastSortKey=raw;
+    const [mode,direction]=raw.split(':');select.value=mode;
     [...select.options].forEach((option,index)=>option.text=natural[index]);
     const labels={default:'Orden inverso',title:'Título Z–A',artist:'Artista Z–A',recent:'Más antiguas',plays:'Menos escuchadas',duration:'Más largas'};
     if(direction==='0'&&select.selectedOptions[0])select.selectedOptions[0].text=labels[mode]||mode;

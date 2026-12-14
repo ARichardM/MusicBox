@@ -13,22 +13,22 @@
 .cover-zoom .now-playing-cover-wrap { transition:none; }
 .cover-zoom .now-playing-cover-wrap .now-playing-thumb,.cover-zoom .animated-cover { object-fit:cover; }
 .cover-zoom .mobile-player-top,.cover-zoom .now-playing-info,.cover-zoom .player-center,.cover-zoom .player-right { position:relative; z-index:2; }
-.library-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:16px; }
-.library-heading .page-heading { margin:0; font-size:22px; }
-.library-actions { display:flex; align-items:center; gap:6px; }
+.library-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; margin-bottom:16px; }
+.library-heading .page-heading { margin:0; font-size:22px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.library-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .collection-context { display:block; color:var(--accent); letter-spacing:1.4px; font-size:10px; font-weight:700; }
 .collection-context:empty { display:none; }
-.library-heading > div:first-of-type { min-width:0; flex:1; }
+.library-heading > div:first-of-type { min-width:140px; flex:1; }
 .collection-count { color:var(--text-muted); font-size:11px; }
 .collection-sort { margin-left:auto; border-radius:18px; background:var(--bg-card); color:var(--text-muted); border:1px solid var(--border-line); padding:8px 14px; font-size:12px; }
-.artist-filter { max-width:260px; min-width:158px; height:36px; padding:0 16px; border-radius:18px; border:1px solid var(--border-line); background:var(--bg-card); color:var(--text-primary); }
+.artist-filter { max-width:260px; min-width:118px; flex:0 1 200px; height:36px; padding:0 16px; border-radius:18px; border:1px solid var(--border-line); background:var(--bg-card); color:var(--text-primary); }
 .library-actions .icon-btn { width:34px; height:34px; }
 .home-search-card > img { width:19px; height:19px; margin-left:14px; filter:var(--icon-filter); opacity:.65; }
-.collection-grid { display:grid; grid-template-columns:repeat(auto-fill,196px); gap:14px; align-content:start; }
-.collection-card { width:196px; height:196px; border:0; border-radius:18px; padding:12px; display:flex; flex-direction:column; gap:8px; background:var(--bg-card); position:relative; cursor:pointer; transition:background .12s,transform .12s; }
+.collection-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(168px,1fr)); gap:14px; align-content:start; }
+.collection-card { width:100%; height:196px; border:0; border-radius:18px; padding:12px; display:flex; flex-direction:column; gap:8px; background:var(--bg-card); position:relative; cursor:pointer; transition:background .12s,transform .12s; }
 .collection-card:hover { background:var(--bg-card-hover); }
 .collection-card:active { transform:scale(.985); }
-.collection-card > img { width:172px; height:116px; object-fit:contain; background:var(--cover-bg); border-radius:12px; }
+.collection-card > img { width:100%; height:116px; object-fit:contain; background:var(--cover-bg); border-radius:12px; }
 .collection-card-info { display:flex; flex-direction:column; gap:4px; padding-right:24px; min-width:0; }
 .collection-card strong { font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .collection-card small { font-size:11px; color:var(--text-muted); }
@@ -106,8 +106,9 @@
   animation:track-transfer .8s linear infinite;
 }
 @keyframes track-transfer { to { transform:rotate(1turn); } }
-.playlist-auto-download { margin-left:auto; flex:none; position:relative; min-height:34px; overflow:hidden; }
-.playlist-auto-download[aria-pressed="true"] { background:var(--accent-soft); border-color:var(--accent); }
+.playlist-auto-download { margin-left:auto; flex:none; position:relative; height:var(--control-height); min-height:var(--control-height); padding:0 14px; border-radius:var(--control-radius); background:var(--control-bg); border:1px solid var(--control-border); color:var(--text-muted); font-size:12.5px; font-weight:600; overflow:hidden; }
+.playlist-auto-download:hover { background:var(--control-bg-hover); color:var(--text-primary); }
+.playlist-auto-download[aria-pressed="true"] { background:var(--accent-soft); border-color:var(--accent); color:var(--text-primary); }
 .playlist-auto-download[data-phase="running"]::after {
   content:""; position:absolute; bottom:3px; left:10px; width:min(calc(100% - 20px),var(--batch-progress)); height:2px;
   border-radius:2px; background:var(--accent); transition:width .2s ease;
@@ -139,7 +140,7 @@ input[type="checkbox"],input[type="range"] { accent-color:var(--accent); }
 .settings-row input[type="range"] { flex:1; min-width:80px; }
 .settings-row output { min-width:34px; text-align:right; }
 button:focus-visible,.collection-card:focus-visible,summary:focus-visible,.player-source:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-.pointer-input :where(button,.player-source,.now-playing-cover-wrap):focus { outline:none; }
+.pointer-input button:focus,.pointer-input button:focus-visible,.pointer-input .player-source:focus,.pointer-input .player-source:focus-visible,.pointer-input .now-playing-cover-wrap:focus,.pointer-input .now-playing-cover-wrap:focus-visible { outline:none; }
 /* Final de los resultados de búsqueda: indicador de «Cargando más…» (scroll infinito). */
 .search-more { display:flex; align-items:center; justify-content:center; gap:8px; min-height:56px; margin-top:8px; color:var(--text-muted); font-size:13px; }
 /* Página de artista: álbumes y sencillos en una fila que se desliza, con tarjetas de tamaño fijo.

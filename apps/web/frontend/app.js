@@ -128,7 +128,7 @@ class MusicBoxStorage {
       } else {
         store.put({ ...track, addedAt: Date.now() });
       }
-      tx.oncomplete = () => { scheduleCloudSave(); resolve(!isFav); };
+      tx.oncomplete = () => { scheduleCloudSave(); window.scheduleSidebarPlaylistsRefresh?.(); resolve(!isFav); };
       tx.onerror = () => reject(tx.error);
     });
   }
@@ -231,7 +231,7 @@ class MusicBoxStorage {
         playlist.entryAddedAt = dates;
         store.put(playlist);
       };
-      tx.oncomplete = () => { resolve(playlist); scheduleCloudSave(); };
+      tx.oncomplete = () => { resolve(playlist); scheduleCloudSave(); window.scheduleSidebarPlaylistsRefresh?.(); };
       tx.onerror = tx.onabort = reject;
     });
   }
@@ -246,6 +246,7 @@ const state = {
   user: readSavedUser(),
   currentTrack: null,
   queue: [],
+  queueOriginal: [],
   queueIndex: -1,
   isPlaying: false,
   isShuffle: false,
@@ -420,6 +421,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     .then(health => {
       if (health.stream_blocked) serverStreamBlockedUntil = Date.now() + SERVER_STREAM_RETRY_MS;
       setWebDownloadsEnabled(health.downloads_enabled === true && !health.stream_blocked);
+      if (health.server_time_ms) window.MusicBoxConnect?.syncServerTime?.(health.server_time_ms);
     })
     .catch(() => {});
   setupMediaSession();
@@ -431,6 +433,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Cargar vista de inicio
   loadHomeView();
+  window.scheduleSidebarPlaylistsRefresh?.();
 
   // Inicializar listeners de Firebase Auth
   setupFirebaseAuthListeners();
@@ -440,7 +443,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 // Autenticación Real con Firebase y Google (Desktop Parity Main.qml:800-810)
 // ==========================================================================
 const verificationMode = new URLSearchParams(location.search).has('verification');
-const firebaseConfig = window.MUSICBOX_FIREBASE_CONFIG;
 
 
 let fbApp = null;
@@ -448,6 +450,7 @@ let fbAuth = null;
 let fbDb = null;
 
 function initFirebase() {
+  const firebaseConfig = window.MUSICBOX_FIREBASE_CONFIG;
   if (!verificationMode && firebaseConfig && window.firebase && !fbApp) {
     try {
       fbApp = firebase.initializeApp(firebaseConfig);
@@ -458,6 +461,24 @@ function initFirebase() {
       console.error("[MusicBox] Error al inicializar Firebase:", e);
     }
   }
+}
+
+async function ensureFirebaseReady() {
+  initFirebase();
+  if (fbAuth) return true;
+  if (verificationMode) return false;
+  try {
+    const res = await fetch(apiUrl("runtime-config.js") + "?t=" + Date.now(), { cache: "no-store" });
+    if (res.ok) {
+      const code = await res.text();
+      const match = code.match(/MUSICBOX_FIREBASE_CONFIG\s*=\s*(\{[\s\S]*?\})\s*;?/);
+      if (match) {
+        window.MUSICBOX_FIREBASE_CONFIG = JSON.parse(match[1]);
+        initFirebase();
+      }
+    }
+  } catch (_) {}
+  return !!fbAuth;
 }
 
 function setupFirebaseAuthListeners() {
@@ -502,6 +523,7 @@ function setupFirebaseAuthListeners() {
       const loginOverlay = document.getElementById("login-overlay");
       if (loginOverlay) loginOverlay.style.display = "none";
       checkAuthSession();
+      window.MusicBoxConnect?.start(fbUser.uid);
       await syncWithFirestore(fbUser.uid);
     }
   });
@@ -567,10 +589,12 @@ function checkAuthSession() {
     const label = document.getElementById("google-login-label");
     const errorText = document.getElementById("login-error-text");
 
-    initFirebase();
-    if (!fbAuth) {
+    const ready = await ensureFirebaseReady();
+    if (!ready) {
       if (errorText) {
-        errorText.textContent = "El servicio de autenticación de Google aún no está listo. Intenta en unos segundos.";
+        errorText.textContent = !window.MUSICBOX_FIREBASE_CONFIG
+          ? "El inicio de sesión no está configurado en este servidor (falta runtime-config.js)."
+          : "El servicio de autenticación de Google aún no está listo. Intenta en unos segundos.";
         errorText.style.display = "block";
       }
       return;
@@ -618,58 +642,172 @@ function checkAuthSession() {
     }
   };
 
-  // Inicio de sesión por QR: otro dispositivo ya autenticado aprueba este navegador.
+  // Inicio de sesión por QR: siempre visible a la derecha en pantallas amplias (con contador), colapsable si la ventana es estrecha.
   const qrLoginButton = document.getElementById("qr-login-btn");
   const qrLoginPanel = document.getElementById("qr-login-panel");
+  const qrLoginFrame = document.getElementById("qr-login-frame");
   const qrLoginImage = document.getElementById("qr-login-image");
   const qrLoginCode = document.getElementById("qr-login-code");
+  const qrLoginCountdown = document.getElementById("qr-login-countdown");
   const qrLoginStatus = document.getElementById("qr-login-status");
+  const qrExpiredOverlay = document.getElementById("qr-expired-overlay");
+  const qrRefreshBtn = document.getElementById("qr-refresh-btn");
+  const qrWideMedia = window.matchMedia("(min-width: 740px)");
+
   let qrLoginTimer = null;
+  let qrCountdownTimer = null;
   let qrLoginTicket = null;
+  let qrLoginPolling = false;
+  let qrStarting = false;
+  let qrExpiresAt = 0;
+  let qrExpiredStrikes = 0;
+  let qrNeedsRefreshOnVisible = false;
+  let qrAutoRefreshFailures = 0;
+
+  function qrBridgeUrl(path) {
+    const clean = String(path || "").replace(/^\/+/, "");
+    return apiUrl(clean);
+  }
+
+  function formatQrClock(sec) {
+    const s = Math.max(0, Math.ceil(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, "0")}`;
+  }
 
   function setQrStatus(message, tone) {
+    if (!qrLoginStatus) return;
     qrLoginStatus.textContent = message || "";
     if (tone) qrLoginStatus.dataset.tone = tone; else delete qrLoginStatus.dataset.tone;
   }
 
+  function setQrCountdown(text, tone) {
+    if (!qrLoginCountdown) return;
+    qrLoginCountdown.textContent = text || "";
+    if (tone) qrLoginCountdown.dataset.tone = tone; else delete qrLoginCountdown.dataset.tone;
+  }
+
   function setQrOpen(open) {
-    const box = qrLoginPanel.parentElement;
+    const box = qrLoginPanel?.parentElement;
     if (box) box.classList.toggle("qr-open", !!open);
   }
 
-  function stopQrLogin(keepPanel) {
+  function setQrVisualState(mode) {
+    if (!qrLoginFrame) return;
+    qrLoginFrame.classList.toggle("loading", mode === "loading");
+    qrLoginFrame.classList.toggle("ready", mode === "ready" || mode === "expired");
+    qrLoginFrame.classList.toggle("expired", mode === "expired");
+    if (qrExpiredOverlay) qrExpiredOverlay.hidden = mode !== "expired";
+  }
+
+  function markQrExpired(message) {
     clearInterval(qrLoginTimer);
+    clearInterval(qrCountdownTimer);
     qrLoginTimer = null;
+    qrCountdownTimer = null;
+    qrLoginPolling = false;
     qrLoginTicket = null;
-    if (!keepPanel) {
-      qrLoginPanel.hidden = true;
-      qrLoginButton.hidden = false;
+    qrExpiresAt = 0;
+    setQrVisualState("expired");
+    setQrCountdown("Código expirado", "expired");
+    setQrStatus(message || "Genera un código nuevo para continuar.", "error");
+  }
+
+  function stopQrLogin(keepPanel, notifyServer) {
+    clearInterval(qrLoginTimer);
+    clearInterval(qrCountdownTimer);
+    qrLoginTimer = null;
+    qrCountdownTimer = null;
+    qrLoginPolling = false;
+    qrStarting = false;
+    const prev = qrLoginTicket;
+    qrLoginTicket = null;
+    qrExpiresAt = 0;
+    qrExpiredStrikes = 0;
+    if (notifyServer && prev?.code && prev?.poll_token) {
+      fetch(qrBridgeUrl("api/auth/link/cancel"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: prev.code, poll_token: prev.poll_token })
+      }).catch(() => {});
+    }
+    if (!keepPanel && !qrWideMedia.matches) {
       setQrOpen(false);
       setQrStatus("");
+      setQrCountdown("");
     }
+  }
+
+  function isQrPanelVisible() {
+    if (loginOverlay.style.display === "none" || state.user) return false;
+    return qrWideMedia.matches || !!qrLoginPanel?.parentElement?.classList.contains("qr-open");
+  }
+
+  function autoRefreshQr(fallbackMessage) {
+    clearInterval(qrLoginTimer);
+    clearInterval(qrCountdownTimer);
+    qrLoginTimer = null;
+    qrCountdownTimer = null;
+    qrLoginPolling = false;
+    qrLoginTicket = null;
+    qrExpiresAt = 0;
+    qrExpiredStrikes = 0;
+    if (!isQrPanelVisible()) return;
+    if (document.hidden) {
+      qrNeedsRefreshOnVisible = true;
+      return;
+    }
+    if (qrAutoRefreshFailures >= 3) {
+      markQrExpired(fallbackMessage || "El código expiró.");
+      return;
+    }
+    qrNeedsRefreshOnVisible = false;
+    startQrLogin(false, { silent: true });
+  }
+
+  function updateQrCountdown() {
+    if (!qrLoginTicket || !qrExpiresAt) return;
+    const remainingSec = (qrExpiresAt - Date.now()) / 1000;
+    if (remainingSec <= 0) {
+      autoRefreshQr("El código expiró.");
+      return;
+    }
+    const tone = remainingSec <= 20 ? "warn" : "";
+    const prefix = typeof window.translateText === "function" ? window.translateText("Expira en") : "Expira en";
+    setQrCountdown(`${prefix} ${formatQrClock(remainingSec)}`, tone);
   }
 
   async function adoptQrSession(session) {
     clearInterval(qrLoginTimer);
+    clearInterval(qrCountdownTimer);
     qrLoginTimer = null;
+    qrCountdownTimer = null;
+    qrLoginPolling = false;
+    setQrCountdown("");
     setQrStatus("Listo. Entrando…", "ok");
     try {
       const credential = firebase.auth.GoogleAuthProvider.credential(session.google_id_token);
       const result = await fbAuth.signInWithCredential(credential);
-      stopQrLogin(true);
+      stopQrLogin(true, false);
       setQrOpen(false);
       await completeLogin(result.user);
     } catch (error) {
       console.error("[MusicBox] No se pudo entrar con el QR:", error);
-      setQrStatus("No se pudo completar el inicio de sesión. Genera un código nuevo.", "error");
-      qrLoginTimer = null;
-      qrLoginTicket = null;
+      const codeHint = error?.code ? ` (${error.code})` : "";
+      markQrExpired(`No se pudo iniciar sesión${codeHint}.`);
     }
   }
 
   async function pollQrLogin(ticket) {
+    if (qrLoginPolling || !qrLoginTicket || qrLoginTicket.code !== ticket.code) return;
+    if (loginOverlay.style.display === "none") {
+      stopQrLogin(true, true);
+      return;
+    }
+    qrLoginPolling = true;
     try {
-      const response = await fetch(apiUrl("api/auth/link/poll"), {
+      const response = await fetch(qrBridgeUrl("api/auth/link/poll"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: ticket.code, poll_token: ticket.poll_token })
@@ -678,47 +816,132 @@ function checkAuthSession() {
       const reply = await response.json();
       if (reply.state === "approved" && reply.session?.google_id_token) {
         await adoptQrSession(reply.session);
+      } else if (reply.state === "pending") {
+        qrExpiredStrikes = 0;
+        if (typeof reply.expires_in === "number" && reply.expires_in >= 0) {
+          const serverExp = Date.now() + reply.expires_in * 1000;
+          if (Math.abs(serverExp - qrExpiresAt) > 3000) qrExpiresAt = serverExp;
+        }
       } else if (reply.state === "expired") {
-        setQrStatus("El código caducó. Genera uno nuevo.", "error");
-        stopQrLogin();
+        qrExpiredStrikes += 1;
+        if (Date.now() >= qrExpiresAt - 4000 || qrExpiredStrikes >= 4) {
+          autoRefreshQr("El código expiró.");
+        }
       }
     } catch (_) {
       // Un corte de red no cancela la espera: el siguiente sondeo lo resuelve.
+    } finally {
+      qrLoginPolling = false;
     }
   }
 
-  qrLoginButton.onclick = async () => {
-    if (qrLoginTicket) return;
-    initFirebase();
-    if (!fbAuth) {
-      setQrStatus("El servicio de autenticación aún no está listo. Intenta en unos segundos.", "error");
-      qrLoginPanel.hidden = false;
-      qrLoginButton.hidden = true;
-      setQrOpen(true);
+  async function startQrLogin(fromUserClick = false, { silent = false } = {}) {
+    if (loginOverlay.style.display === "none") return;
+    if (qrLoginTicket || qrStarting) {
+      if (fromUserClick && !qrWideMedia.matches) setQrOpen(true);
       return;
     }
-    qrLoginButton.hidden = true;
-    qrLoginPanel.hidden = false;
-    setQrOpen(true);
-    qrLoginCode.textContent = "";
-    qrLoginImage.removeAttribute("src");
-    setQrStatus("Preparando el código…");
+    qrStarting = true;
+    const errorText = document.getElementById("login-error-text");
+    const ready = await ensureFirebaseReady();
+    if (!ready) {
+      qrStarting = false;
+      const msg = !window.MUSICBOX_FIREBASE_CONFIG
+        ? "El inicio de sesión con QR no está configurado en este servidor."
+        : "El servicio de autenticación aún no está listo.";
+      if (fromUserClick && !qrWideMedia.matches && errorText) {
+        errorText.textContent = msg;
+        errorText.style.display = "block";
+      } else {
+        setQrVisualState("expired");
+        setQrCountdown("");
+        setQrStatus(msg, "error");
+      }
+      return;
+    }
+    if (errorText) errorText.style.display = "none";
+    if (!qrWideMedia.matches) setQrOpen(true);
+    if (!silent) {
+      setQrVisualState("loading");
+      if (qrLoginCode) qrLoginCode.innerHTML = "&nbsp;";
+      setQrCountdown(typeof window.translateText === "function" ? window.translateText("Generando…") : "Generando…");
+      setQrStatus("");
+    } else {
+      setQrCountdown(typeof window.translateText === "function" ? window.translateText("Actualizando código…") : "Actualizando código…");
+    }
     try {
-      const response = await fetch(apiUrl("api/auth/link/start"), { method: "POST" });
+      const response = await fetch(qrBridgeUrl("api/auth/link/start"), { method: "POST" });
       if (!response.ok) throw new Error("start");
       const ticket = await response.json();
+      if (loginOverlay.style.display === "none") {
+        qrStarting = false;
+        return;
+      }
       qrLoginTicket = ticket;
-      qrLoginImage.src = ticket.qr;
+      qrExpiredStrikes = 0;
+      qrAutoRefreshFailures = 0;
+      qrNeedsRefreshOnVisible = false;
+      const ttlSec = Math.max(15, Number(ticket.expires_in || 120));
+      qrExpiresAt = Date.now() + ttlSec * 1000;
+      const onImgReady = () => setQrVisualState("ready");
+      qrLoginImage.onload = onImgReady;
+      qrLoginImage.onerror = () => setQrVisualState("ready");
+      if (ticket.qr_svg) {
+        qrLoginImage.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ticket.qr_svg);
+        setQrVisualState("ready");
+      } else {
+        qrLoginImage.src = ticket.qr || qrBridgeUrl(`api/auth/link/qr/${encodeURIComponent(ticket.code)}.svg`);
+      }
       qrLoginCode.textContent = ticket.code;
-      setQrStatus("Esperando que apruebes en el teléfono…");
-      qrLoginTimer = setInterval(() => pollQrLogin(ticket), 2000);
+      updateQrCountdown();
+      setQrStatus(typeof window.translateText === "function" ? window.translateText("Esperando aprobación en el teléfono…") : "Esperando aprobación en el teléfono…");
+      qrCountdownTimer = setInterval(updateQrCountdown, 1000);
+      qrLoginTimer = setInterval(() => pollQrLogin(ticket), 1500);
     } catch (_) {
+      qrAutoRefreshFailures += 1;
+      setQrVisualState("expired");
+      setQrCountdown("");
       setQrStatus("No se pudo generar el código. Revisa la conexión.", "error");
-      qrLoginButton.hidden = false;
+    } finally {
+      qrStarting = false;
+    }
+  }
+
+  qrLoginButton.onclick = () => { qrAutoRefreshFailures = 0; startQrLogin(true); };
+  if (qrRefreshBtn) {
+    qrRefreshBtn.onclick = () => {
+      qrAutoRefreshFailures = 0;
+      stopQrLogin(true, true);
+      startQrLogin(true);
+    };
+  }
+  document.getElementById("qr-login-cancel").onclick = () => stopQrLogin(false, true);
+
+  if (!window.__musicboxQrResizeBound) {
+    window.__musicboxQrResizeBound = true;
+    qrWideMedia.addEventListener("change", (ev) => {
+      if (ev.matches && loginOverlay.style.display !== "none" && !state.user) {
+        window.__musicboxAutoStartQr?.();
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && isQrPanelVisible()) {
+        if (qrNeedsRefreshOnVisible || (qrExpiresAt > 0 && Date.now() >= qrExpiresAt)) {
+          autoRefreshQr("El código expiró.");
+        } else if (!qrLoginTicket && !qrStarting && qrWideMedia.matches) {
+          startQrLogin(false);
+        }
+      }
+    });
+  }
+  window.__musicboxAutoStartQr = () => {
+    if (qrWideMedia.matches && loginOverlay.style.display !== "none" && !state.user) {
+      startQrLogin(false);
     }
   };
-
-  document.getElementById("qr-login-cancel").onclick = () => stopQrLogin(false);
+  if (loginOverlay.style.display !== "none" && !state.user && qrWideMedia.matches) {
+    startQrLogin(false);
+  }
 
   // Botón Continuar como Invitado
   document.getElementById("guest-login-btn").onclick = () => {
@@ -1402,21 +1625,156 @@ function seekTo(seconds, forceLocal = false) {
   }
 }
 
+function shuffleArrayInPlace(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function shuffleQueuePreservingCurrent() {
+  if (!state.queue.length) return;
+  if (!state.queueOriginal.length) state.queueOriginal = [...state.queue];
+  const curIdx = (state.queueIndex >= 0 && state.queueIndex < state.queue.length) ? state.queueIndex : 0;
+  const current = state.queue[curIdx];
+  const rest = state.queue.filter((_, idx) => idx !== curIdx);
+  shuffleArrayInPlace(rest);
+  state.queue = current ? [current, ...rest] : rest;
+  state.queueIndex = current ? 0 : -1;
+}
+
+function restoreOriginalQueueOrder() {
+  if (!state.queueOriginal.length) return;
+  const currentId = state.currentTrack?.id || state.queue[state.queueIndex]?.id || null;
+  const byId = new Map();
+  for (const row of state.queue) {
+    if (!byId.has(row.id)) byId.set(row.id, row);
+  }
+  const ordered = [];
+  const seen = new Set();
+  for (const row of state.queueOriginal) {
+    if (byId.has(row.id) && !seen.has(row.id)) {
+      ordered.push(byId.get(row.id));
+      seen.add(row.id);
+    }
+  }
+  for (const row of state.queue) {
+    if (!seen.has(row.id)) {
+      ordered.push(row);
+      seen.add(row.id);
+    }
+  }
+  state.queue = ordered;
+  state.queueOriginal = [];
+  const nextIdx = currentId ? state.queue.findIndex((t) => t.id === currentId) : -1;
+  state.queueIndex = nextIdx >= 0 ? nextIdx : (state.queue.length ? 0 : -1);
+}
+
+function setPlaybackQueue(tracks, startIndex = 0, { forceShuffle = false, respectShuffle = true } = {}) {
+  const list = Array.isArray(tracks) ? [...tracks] : [];
+  state.queue = list;
+  state.queueOriginal = [];
+  if (!list.length) {
+    state.queueIndex = -1;
+    return null;
+  }
+  const clamped = Math.max(0, Math.min(startIndex, list.length - 1));
+  state.queueIndex = clamped;
+  if (forceShuffle) {
+    state.isShuffle = true;
+    document.getElementById("shuffle-btn")?.classList.add("active");
+  }
+  if ((forceShuffle || (respectShuffle && state.isShuffle)) && state.queue.length > 1) {
+    shuffleQueuePreservingCurrent();
+  }
+  return state.queue[state.queueIndex] || null;
+}
+
+function applyShuffleState(enabled, { silent = false } = {}) {
+  const next = !!enabled;
+  state.isShuffle = next;
+  document.getElementById("shuffle-btn")?.classList.toggle("active", state.isShuffle);
+  if (state.queue.length > 1) {
+    if (state.isShuffle) shuffleQueuePreservingCurrent();
+    else restoreOriginalQueueOrder();
+  } else if (!state.isShuffle) {
+    state.queueOriginal = [];
+  }
+  renderQueue();
+  if (!silent) showToast(state.isShuffle ? "Aleatorio activado" : "Aleatorio desactivado");
+}
+
+function applyRepeatMode(mode, { silent = false } = {}) {
+  const normalized = mode === "one" || mode === "all" ? mode : "off";
+  state.repeatMode = normalized;
+  const repeatBtn = document.getElementById("repeat-btn");
+  const repeatIcon = document.getElementById("repeat-icon");
+  if (repeatBtn) {
+    repeatBtn.classList.toggle("active", normalized !== "off");
+    repeatBtn.classList.toggle("repeat-one", normalized === "one");
+  }
+  if (repeatIcon) {
+    repeatIcon.src = normalized === "one" ? "icons/repeat_one.svg" : "icons/repeat.svg";
+  }
+  renderSideQueue();
+  if (!silent) {
+    showToast(
+      normalized === "all" ? "Repetir toda la cola"
+        : normalized === "one" ? "Repetir esta canción"
+          : "Repetición desactivada"
+    );
+  }
+}
+
+function computeUpcomingEntries(queue, queueIndex, repeatMode, limit = 30) {
+  if (!Array.isArray(queue) || !queue.length) return [];
+  const entries = [];
+  const curIdx = (queueIndex >= 0 && queueIndex < queue.length) ? queueIndex : -1;
+  if (repeatMode === "one") {
+    if (curIdx >= 0) entries.push({ track: queue[curIdx], index: curIdx, repeating: true });
+    for (let i = curIdx + 1; i < queue.length && entries.length < limit; i++) {
+      entries.push({ track: queue[i], index: i, repeating: false });
+    }
+    return entries;
+  }
+  for (let i = curIdx + 1; i < queue.length && entries.length < limit; i++) {
+    entries.push({ track: queue[i], index: i, repeating: false });
+  }
+  if (repeatMode === "all" && entries.length < limit) {
+    const wrapEnd = curIdx >= 0 ? curIdx : 0;
+    for (let i = 0; i < wrapEnd && entries.length < limit; i++) {
+      entries.push({ track: queue[i], index: i, repeating: false });
+    }
+    if (entries.length === 0 && curIdx >= 0) {
+      entries.push({ track: queue[curIdx], index: curIdx, repeating: true });
+    }
+  }
+  return entries;
+}
+
+window.setPlaybackQueue = setPlaybackQueue;
+window.applyShuffleState = applyShuffleState;
+window.applyRepeatMode = applyRepeatMode;
+window.computeUpcomingEntries = computeUpcomingEntries;
+
 function playNext(forceLocal = false) {
   const localOnly = forceLocal === true;
   if (!localOnly && window.MusicBoxConnect?.handleRemoteNext()) return;
   if (state.queue.length === 0) return;
-  if (state.isShuffle) {
-    const candidates = state.queue.map((_, i) => i).filter(i => i !== state.queueIndex);
-    const nextIdx = candidates.length ? candidates[Math.floor(Math.random() * candidates.length)] : 0;
-    state.queueIndex = nextIdx;
-    playTrack(state.queue[nextIdx], true, localOnly);
-    return;
-  }
   if (state.queueIndex + 1 < state.queue.length) {
     state.queueIndex++;
     playTrack(state.queue[state.queueIndex], true, localOnly);
   } else if (state.repeatMode === "all") {
+    if (state.isShuffle && state.queue.length > 1) {
+      const lastId = state.queue[state.queueIndex]?.id;
+      shuffleArrayInPlace(state.queue);
+      if (state.queue[0]?.id === lastId) {
+        const swapIdx = 1 + Math.floor(Math.random() * (state.queue.length - 1));
+        [state.queue[0], state.queue[swapIdx]] = [state.queue[swapIdx], state.queue[0]];
+      }
+      renderQueue();
+    }
     state.queueIndex = 0;
     playTrack(state.queue[0], true, localOnly);
   } else {
@@ -1553,6 +1911,16 @@ async function downloadTrackForOffline(track, btnElement, quiet = false) {
 // ==========================================================================
 async function loadLyrics(track) {
   state.lyrics = [];
+  const lyricsBtn = document.getElementById("lyrics-toggle-btn");
+  const lyricsDrawer = document.getElementById("lyrics-drawer");
+  if (lyricsBtn) {
+    lyricsBtn.hidden = true;
+    lyricsBtn.classList.remove("active");
+  }
+  if (lyricsDrawer) lyricsDrawer.classList.remove("open");
+  document.body.classList.remove("lyrics-open");
+  window.syncSideDrawerState?.();
+
   const container = document.getElementById("lyrics-body");
   container.innerHTML = `<div class="lyrics-empty">Buscando letra...</div>`;
 
@@ -1560,11 +1928,13 @@ async function loadLyrics(track) {
     const url = apiUrl(`api/lyrics/${track.id}?title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&duration=${track.duration || 0}`);
     const resp = await fetch(url);
     const data = await resp.json();
-    if (state.currentTrack?.id !== track.id) return;
+    const active = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+    if (active?.id !== track.id) return;
     renderLyrics(data);
   } catch (err) {
-    if (state.currentTrack?.id !== track.id) return;
-    container.innerHTML = `<div class="lyrics-empty">No se encontró letra para esta canción</div>`;
+    const active = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+    if (active?.id !== track.id) return;
+    renderLyrics(null);
   }
 }
 
@@ -1828,7 +2198,8 @@ function createForYouCard(track) {
   const card = document.createElement("div");
   card.className = "for-you-card";
   card.setAttribute("data-track-id", track.id);
-  if (state.currentTrack && state.currentTrack.id === track.id) {
+  const activeTrack = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+  if (activeTrack && activeTrack.id === track.id) {
     card.classList.add("playing");
   }
 
@@ -2140,11 +2511,14 @@ function createTrackRow(track, isOfflineView = false, removeFromPlaylist = null)
   const row = document.createElement("div");
   row.className = "row-item";
   row.setAttribute("data-track-id", track.id);
-  if (state.currentTrack && state.currentTrack.id === track.id) {
+  const activeTrack = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+  if (activeTrack && activeTrack.id === track.id) {
     row.classList.add("playing");
   }
 
   const durationStr = formatDuration(track.duration);
+  const plays = typeof webTrackPlays === "function" ? webTrackPlays(track) : 0;
+  const baseSubtitle = [track.artist || track.subtitle || '', track.album || '', isOfflineView ? (track.format || 'MP3').toString().toUpperCase() : ''].filter(Boolean).join(' · ');
 
   row.innerHTML = `
     <div class="row-cover-wrap">
@@ -2152,8 +2526,9 @@ function createTrackRow(track, isOfflineView = false, removeFromPlaylist = null)
     </div>
     <div class="row-details">
       <div class="row-title">${escapeHTML(track.title)}</div>
-      <div class="row-subtitle"><span class="row-download-state" hidden></span>${escapeHTML([track.artist || track.subtitle || '', track.album || '', isOfflineView ? (track.format || 'MP3').toString().toUpperCase() : ''].filter(Boolean).join(' · '))}</div>
+      <div class="row-subtitle"><span class="row-download-state" hidden></span><span class="row-subtitle-text">${escapeHTML(baseSubtitle)}</span></div>
     </div>
+    <span class="row-plays" ${plays > 0 ? '' : 'hidden'} title="${plays} reproducciones"><span class="plays-icon" aria-hidden="true"></span><span class="row-plays-num">${plays}</span></span>
     <div class="row-duration">${durationStr}</div>
     <div class="row-actions">
       <button class="icon-btn fav-btn" title="Favorito">
@@ -2209,8 +2584,45 @@ function createTrackRow(track, isOfflineView = false, removeFromPlaylist = null)
     openTrackContextMenu(e, track, removeFromPlaylist);
   });
 
+  row._trackData = track;
   return row;
 }
+
+window.refreshVisiblePlayCounts = function () {
+  if (typeof webTrackPlays !== "function") return;
+  document.querySelectorAll(".row-item").forEach((row) => {
+    const t = row._trackData;
+    const badge = row.querySelector(".row-plays");
+    if (!t || !badge) return;
+    const n = webTrackPlays(t);
+    badge.hidden = !(n > 0);
+    if (n > 0) {
+      badge.title = `${n} reproducciones`;
+      const numEl = badge.querySelector(".row-plays-num");
+      if (numEl) numEl.textContent = String(n);
+    }
+  });
+  document.querySelectorAll(".collection-card").forEach((card) => {
+    const col = card._collectionData;
+    const badge = card.querySelector(".collection-plays");
+    if (!col || !badge || typeof webCollectionPlays !== "function") return;
+    const n = webCollectionPlays(col);
+    badge.hidden = !(n > 0);
+    if (n > 0) {
+      const numEl = badge.querySelector(".row-plays-num");
+      if (numEl) numEl.textContent = String(n);
+    }
+  });
+  const headerPlays = document.querySelector(".library-heading .collection-plays");
+  if (headerPlays && typeof activePlaylist !== "undefined" && activePlaylist && typeof webCollectionPlays === "function") {
+    const n = webCollectionPlays(activePlaylist);
+    headerPlays.hidden = !(n > 0);
+    if (n > 0) {
+      const numEl = headerPlays.querySelector(".row-plays-num");
+      if (numEl) numEl.textContent = String(n);
+    }
+  }
+};
 
 // --- Vista: Mi Música (Library Desktop) ---
 async function loadLibraryView(filter = "songs") {
@@ -2550,9 +2962,15 @@ async function loadArtistView(browseId, name, photo = "") {
     if (data.top_songs && data.top_songs.length > 0) {
       playAllBtn.style.display = "inline-flex";
       playAllBtn.onclick = () => {
-        state.queue = [...data.top_songs];
-        state.queueIndex = 0;
-        playTrack(data.top_songs[0], true);
+        if (window.MusicBoxConnect?.isControllingRemote()) {
+          window.MusicBoxConnect.handleRemotePlayTrack(data.top_songs[0], data.top_songs, 0, {
+            sourceType: "artist",
+            sourceName: data.name || name || ""
+          });
+          return;
+        }
+        const first = setPlaybackQueue(data.top_songs, 0);
+        if (first) playTrack(first, true);
       };
     }
 
@@ -2646,9 +3064,15 @@ async function loadAlbumView(browseId) {
     if (data.tracks && data.tracks.length > 0) {
       playAllBtn.style.display = "inline-flex";
       playAllBtn.onclick = () => {
-        state.queue = [...data.tracks];
-        state.queueIndex = 0;
-        playTrack(data.tracks[0], true);
+        if (window.MusicBoxConnect?.isControllingRemote()) {
+          window.MusicBoxConnect.handleRemotePlayTrack(data.tracks[0], data.tracks, 0, {
+            sourceType: "album",
+            sourceName: data.title || ""
+          });
+          return;
+        }
+        const first = setPlaybackQueue(data.tracks, 0);
+        if (first) playTrack(first, true);
       };
     }
 
@@ -2705,9 +3129,15 @@ async function loadOnlinePlaylistView(browseId, fallback = {}) {
     if (data.tracks && data.tracks.length > 0) {
       playAllBtn.style.display = "inline-flex";
       playAllBtn.onclick = () => {
-        state.queue = [...data.tracks];
-        state.queueIndex = 0;
-        playTrack(data.tracks[0], true);
+        if (window.MusicBoxConnect?.isControllingRemote()) {
+          window.MusicBoxConnect.handleRemotePlayTrack(data.tracks[0], data.tracks, 0, {
+            sourceType: "playlist",
+            sourceName: data.title || fallback.title || ""
+          });
+          return;
+        }
+        const first = setPlaybackQueue(data.tracks, 0);
+        if (first) playTrack(first, true);
       };
     }
 
@@ -2748,9 +3178,15 @@ function loadPlaylistView(playlist) {
   const playBtn = document.getElementById("playlist-play-btn");
   if (playlist.tracks && playlist.tracks.length > 0) {
     playBtn.onclick = () => {
-      state.queue = [...playlist.tracks];
-      state.queueIndex = 0;
-      playTrack(playlist.tracks[0], true);
+      if (window.MusicBoxConnect?.isControllingRemote()) {
+        window.MusicBoxConnect.handleRemotePlayTrack(playlist.tracks[0], playlist.tracks, 0, {
+          sourceType: playlist.kind || "playlist",
+          sourceName: playlist.name || ""
+        });
+        return;
+      }
+      const first = setPlaybackQueue(playlist.tracks, 0);
+      if (first) playTrack(first, true);
     };
   }
 
@@ -2790,11 +3226,12 @@ function updatePlayerBarUI(track) {
 }
 
 function highlightPlayingTracks() {
+  const active = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
   document.querySelectorAll(".row-item").forEach((el) => {
-    el.classList.toggle("playing", state.currentTrack && el.getAttribute("data-track-id") === state.currentTrack.id);
+    el.classList.toggle("playing", Boolean(active && el.getAttribute("data-track-id") === active.id));
   });
   document.querySelectorAll(".for-you-card").forEach((el) => {
-    el.classList.toggle("playing", state.currentTrack && el.getAttribute("data-track-id") === state.currentTrack.id);
+    el.classList.toggle("playing", Boolean(active && el.getAttribute("data-track-id") === active.id));
   });
 }
 
@@ -2867,29 +3304,57 @@ function renderQueue() {
   renderSideQueue();
 }
 
-// «A continuación»: la parte que queda por sonar, para llenar el panel lateral.
+// «A continuación»: refleja el orden real que sonará según Aleatorio y Repetir (local o remoto).
 function renderSideQueue() {
   const container = document.getElementById("side-queue");
+  const titleEl = document.getElementById("side-queue-title");
   const list = document.getElementById("side-queue-list");
   if (!container || !list) return;
-  const upcoming = state.queue.slice(state.queueIndex + 1, state.queueIndex + 31);
+  const connect = window.MusicBoxConnect;
+  const remoteMode = Boolean(connect?.isControllingRemote?.());
+  const displayQueue = remoteMode ? connect.getDisplayQueue() : state.queue;
+  const displayQueueIndex = remoteMode ? connect.getDisplayQueueIndex() : state.queueIndex;
+  const displayRepeat = remoteMode ? connect.getDisplayRepeatMode() : state.repeatMode;
+  const displayShuffle = remoteMode ? connect.getDisplayShuffle() : state.isShuffle;
+  const upcoming = computeUpcomingEntries(displayQueue, displayQueueIndex, displayRepeat, 30);
   list.textContent = "";
   container.hidden = upcoming.length === 0;
+  if (titleEl) {
+    const t = (text) => (typeof window.translateText === "function" ? window.translateText(text) : text);
+    const badges = [];
+    if (displayShuffle) badges.push(t("Aleatorio"));
+    if (displayRepeat === "one") badges.push(t("Repetir canción"));
+    else if (displayRepeat === "all") badges.push(t("Repetir cola"));
+    titleEl.innerHTML = `<span class="side-queue-heading">${escapeHTML(t("A continuación"))}</span>${
+      badges.length
+        ? `<span class="side-queue-badges">${badges.map((label) => `<span class="side-queue-badge">${escapeHTML(label)}</span>`).join("")}</span>`
+        : ""
+    }`;
+  }
   if (!upcoming.length) return;
-  upcoming.forEach((track, offset) => {
+  upcoming.forEach((entry) => {
+    const track = entry.track;
+    if (!track) return;
     const item = document.createElement("div");
-    item.className = "side-queue-item";
+    item.className = "side-queue-item" + (entry.repeating ? " is-repeating" : "");
     item.innerHTML = `
       <img src="${escapeHTML(track.thumbnail || "logo_complete.png")}" alt="" loading="lazy" />
       <div class="side-queue-meta">
         <div class="side-queue-name">${escapeHTML(track.title || "")}</div>
         <div class="side-queue-artist">${escapeHTML(track.artist || "")}</div>
-      </div>`;
+      </div>
+      ${entry.repeating ? `<span class="side-queue-repeat-icon" aria-hidden="true"></span>` : ""}`;
     item.addEventListener("click", () => {
-      const at = state.queueIndex + 1 + offset;
-      if (at < state.queue.length) {
-        state.queueIndex = at;
-        playTrack(state.queue[at], true);
+      if (entry.repeating) {
+        seekTo(0);
+        const playingNow = remoteMode ? Boolean(connect?.getControlledDevice?.()?.isPlaying) : state.isPlaying;
+        if (!playingNow) togglePlayPause();
+        return;
+      }
+      if (remoteMode && connect?.handleRemotePlayQueueIndex?.(entry.index)) return;
+      if (entry.index >= 0 && entry.index < state.queue.length) {
+        state.queueIndex = entry.index;
+        playTrack(state.queue[entry.index], true);
       }
     });
     list.appendChild(item);
@@ -2911,8 +3376,12 @@ function openTrackContextMenu(e, track, removeFromPlaylist = null) {
   // Como en Windows, Reproducir/Pausar y Crossfade solo están en el menú «Más opciones» del reproductor.
   const fromPlayer = !!e.currentTarget?.closest("#bottom-player");
   const play = document.getElementById("ctx-play");
-  const current = state.currentTrack?.id === track.id;
-  const canPause = current && state.isPlaying;
+  const activeTrack = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+  const activePlaying = window.MusicBoxConnect?.isControllingRemote?.()
+    ? Boolean(window.MusicBoxConnect.getControlledDevice?.()?.isPlaying)
+    : state.isPlaying;
+  const current = activeTrack?.id === track.id;
+  const canPause = current && activePlaying;
   play.hidden = !fromPlayer;
   play.querySelector("span").textContent = canPause ? "Pausar" : "Reproducir";
   play.querySelector("img").src = canPause ? "icons/pause.svg" : "icons/play.svg";
@@ -3112,32 +3581,15 @@ function setupUIListeners() {
   const shuffleBtn = document.getElementById("shuffle-btn");
   shuffleBtn.addEventListener("click", () => {
     if (window.MusicBoxConnect?.handleRemoteShuffle()) return;
-    state.isShuffle = !state.isShuffle;
-    shuffleBtn.classList.toggle("active", state.isShuffle);
-    showToast(state.isShuffle ? "Aleatorio activado" : "Aleatorio desactivado");
+    applyShuffleState(!state.isShuffle);
     window.MusicBoxConnect?.schedulePublish(180);
   });
 
   const repeatBtn = document.getElementById("repeat-btn");
   repeatBtn.addEventListener("click", () => {
     if (window.MusicBoxConnect?.handleRemoteRepeat()) return;
-    if (state.repeatMode === "off") {
-      state.repeatMode = "all";
-      repeatBtn.classList.add("active");
-      document.getElementById("repeat-icon").src = "icons/repeat.svg";
-      showToast("Repetir toda la cola");
-    } else if (state.repeatMode === "all") {
-      state.repeatMode = "one";
-      repeatBtn.classList.add("active");
-      document.getElementById("repeat-icon").src = "icons/repeat_one.svg";
-      showToast("Repetir esta canción");
-    } else {
-      state.repeatMode = "off";
-      repeatBtn.classList.remove("active");
-      document.getElementById("repeat-icon").src = "icons/repeat.svg";
-      showToast("Repetición desactivada");
-    }
-    repeatBtn.classList.toggle("repeat-one", state.repeatMode === "one");
+    const nextMode = state.repeatMode === "off" ? "all" : (state.repeatMode === "all" ? "one" : "off");
+    applyRepeatMode(nextMode);
     window.MusicBoxConnect?.schedulePublish(180);
   });
   window.MusicBoxConnect?.bindUI();
@@ -3163,22 +3615,56 @@ function setupUIListeners() {
   // Cajones de Letras y Cola
   const lyricsBtn = document.getElementById("lyrics-toggle-btn");
   const lyricsDrawer = document.getElementById("lyrics-drawer");
+  const queueBtn = document.getElementById("queue-toggle-btn");
+  const queueDrawer = document.getElementById("queue-drawer");
+
+  const syncSideDrawerState = () => {
+    const lyricsVisible = !!(
+      state.lyricsOpen
+      && state.lyrics?.length > 0
+      && lyricsDrawer?.classList.contains("open")
+    );
+    const queueVisible = !!(state.queueOpen && queueDrawer?.classList.contains("open"));
+    document.body.classList.toggle("side-drawer-open", lyricsVisible || queueVisible);
+  };
+  window.syncSideDrawerState = syncSideDrawerState;
+
+  const closeQueueDrawer = () => {
+    state.queueOpen = false;
+    queueDrawer.classList.remove("open");
+    queueBtn.classList.remove("active");
+    finishQueueDrag(true);
+    syncSideDrawerState();
+  };
+
+  // El botón de letra solo se muestra cuando la pista actual realmente tiene letra disponible.
+  lyricsBtn.hidden = !(state.lyrics && state.lyrics.length > 0);
   if (localStorage.getItem("musicbox_lyrics_open") === "1") {
     state.lyricsOpen = true;
-    lyricsDrawer.classList.add("open");
-    lyricsBtn.classList.add("active");
+    const ready = !!(state.lyrics && state.lyrics.length > 0);
+    lyricsDrawer.classList.toggle("open", ready);
+    lyricsBtn.classList.toggle("active", ready);
+    syncSideDrawerState();
   }
   lyricsBtn.addEventListener("click", () => {
+    const hasLyrics = !!(state.lyrics && state.lyrics.length > 0);
+    if (!hasLyrics) {
+      lyricsDrawer.classList.remove("open");
+      lyricsBtn.classList.remove("active");
+      lyricsBtn.hidden = true;
+      document.body.classList.remove("lyrics-open");
+      syncSideDrawerState();
+      return;
+    }
     state.lyricsOpen = !state.lyricsOpen;
     localStorage.setItem("musicbox_lyrics_open", state.lyricsOpen ? "1" : "0");accountPreference("lyricsShown",state.lyricsOpen);
     lyricsDrawer.classList.toggle("open", state.lyricsOpen);
     lyricsBtn.classList.toggle("active", state.lyricsOpen);
-    document.body.classList.toggle("lyrics-open", state.lyricsOpen && !!state.lyrics?.length);
+    document.body.classList.toggle("lyrics-open", state.lyricsOpen);
     if (state.lyricsOpen) {
-      document.getElementById("queue-drawer").classList.remove("open");
-      state.queueOpen = false;
-      finishQueueDrag(true);
+      closeQueueDrawer();
     }
+    syncSideDrawerState();
   });
 
   const closeLyricsDrawer = () => {
@@ -3187,50 +3673,52 @@ function setupUIListeners() {
     lyricsDrawer.classList.remove("open");
     lyricsBtn.classList.remove("active");
     document.body.classList.remove("lyrics-open");
+    syncSideDrawerState();
   };
   document.getElementById("close-lyrics-btn").addEventListener("click", closeLyricsDrawer);
   for (const type of ["wheel", "touchstart", "pointerdown"]) {
     document.getElementById("lyrics-body").addEventListener(type, () => { lyricsUserScrollAt = performance.now(); }, { passive: true });
   }
-  // Como el Drawer de Windows, el panel de letras se cierra al tocar fuera. No se cierra con el reproductor ampliado (ahí las
-  // letras son parte de su diseño), ni al usar el propio reproductor (para pausar o saltar mientras se lee), ni con diálogos o menús.
+  // Como el Drawer de Windows, el panel de letras se cierra al tocar fuera cuando flota sobre el contenido.
+  // En modo lateral acoplado (player-side) o reproductor ampliado convive con el contenido sin taparlo.
   document.addEventListener("pointerdown", (event) => {
-    if (!state.lyricsOpen || document.body.classList.contains("player-expanded")) return;
+    if (!state.lyricsOpen || document.body.classList.contains("player-expanded") || document.body.classList.contains("player-side")) return;
     if (event.target.closest("#lyrics-drawer, #lyrics-toggle-btn, #bottom-player, dialog, .modal-backdrop, .context-menu")) return;
     closeLyricsDrawer();
   });
 
-  const queueBtn = document.getElementById("queue-toggle-btn");
-  const queueDrawer = document.getElementById("queue-drawer");
   queueBtn.addEventListener("click", () => {
     state.queueOpen = !state.queueOpen;
     queueDrawer.classList.toggle("open", state.queueOpen);
+    queueBtn.classList.toggle("active", state.queueOpen);
     if (!state.queueOpen) finishQueueDrag(true);
     if (state.queueOpen) {
-      lyricsDrawer.classList.remove("open");
-      state.lyricsOpen = false;
-      document.body.classList.remove("lyrics-open");
+      closeLyricsDrawer();
       renderQueue();
     }
+    syncSideDrawerState();
   });
 
-  document.getElementById("close-queue-btn").addEventListener("click", () => {
-    state.queueOpen = false;
-    queueDrawer.classList.remove("open");
-    finishQueueDrag(true);
-  });
+  document.getElementById("close-queue-btn").addEventListener("click", closeQueueDrawer);
 
   document.getElementById("clear-queue-btn").addEventListener("click", () => {
+    if (window.MusicBoxConnect?.handleRemoteClearQueue?.()) {
+      showToast("Cola limpiada");
+      return;
+    }
     state.queue = state.currentTrack ? [state.currentTrack] : [];
+    state.queueOriginal = [];
     state.queueIndex = state.currentTrack ? 0 : -1;
     renderQueue();
+    window.MusicBoxConnect?.schedulePublish?.(250);
     showToast("Cola limpiada");
   });
 
   // Favorito en Reproductor
   document.getElementById("player-fav-btn").addEventListener("click", async () => {
-    if (!state.currentTrack) return;
-    const isNowFav = await storage.toggleFavorite(state.currentTrack);
+    const targetTrack = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+    if (!targetTrack) return;
+    const isNowFav = await storage.toggleFavorite(targetTrack);
     document.getElementById("player-fav-btn").querySelector("img").src = isNowFav ? "icons/heart_filled.svg" : "icons/heart.svg";
     showToast(isNowFav ? "Guardado en Favoritos" : "Eliminado de Favoritos");
     highlightPlayingTracks();
@@ -3247,23 +3735,36 @@ function updateActiveNavButton(viewName) {
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.classList.toggle("active", item.getAttribute("data-view") === viewName);
   });
+  window.syncSidebarPlaylistActive?.();
 }
 
 function setupContextMenuActions() {
   document.getElementById("ctx-play-next").addEventListener("click", () => {
     if (state.contextMenuTrack) {
+      if (window.MusicBoxConnect?.handleRemoteEnqueue?.(state.contextMenuTrack, true)) {
+        showToast(`A continuación: ${state.contextMenuTrack.title}`);
+        closeTrackContextMenu();
+        return;
+      }
       state.queue.splice(state.queueIndex + 1, 0, state.contextMenuTrack);
       showToast(`A continuación: ${state.contextMenuTrack.title}`);
       renderQueue();
+      window.MusicBoxConnect?.schedulePublish?.(250);
     }
     closeTrackContextMenu();
   });
 
   document.getElementById("ctx-add-queue").addEventListener("click", () => {
     if (state.contextMenuTrack) {
+      if (window.MusicBoxConnect?.handleRemoteEnqueue?.(state.contextMenuTrack, false)) {
+        showToast(`Agregada a la cola: ${state.contextMenuTrack.title}`);
+        closeTrackContextMenu();
+        return;
+      }
       state.queue.push(state.contextMenuTrack);
       showToast(`Agregada a la cola: ${state.contextMenuTrack.title}`);
       renderQueue();
+      window.MusicBoxConnect?.schedulePublish?.(250);
     }
     closeTrackContextMenu();
   });

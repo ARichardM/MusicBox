@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from email.utils import parsedate_to_datetime
 import json
 from pathlib import Path
+import re
 import sys
+import threading
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -87,6 +91,39 @@ class FirebaseDesktopClient:
         self.id_token = ""
         self.user = {}
         self._connect_session = None
+        self._token_lock = threading.Lock()
+        self.server_time_offset_ms = 0
+
+    def server_now_ms(self) -> int:
+        return int(time.time() * 1000) + int(self.server_time_offset_ms)
+
+    def _capture_server_date(self, date_header: str | None):
+        if not date_header:
+            return
+        try:
+            server_ms = int(parsedate_to_datetime(date_header).timestamp() * 1000)
+            local_ms = int(time.time() * 1000)
+            self.server_time_offset_ms = server_ms - local_ms
+        except Exception:
+            pass
+
+    @staticmethod
+    def _firestore_field_path(key: str) -> str:
+        text = str(key or "")
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", text):
+            return text
+        return "`" + text.replace("\\", "\\\\").replace("`", "\\`") + "`"
+
+    def _refresh_token_if_needed(self, failed_token: str) -> bool:
+        if not self.refresh_token:
+            return False
+        with self._token_lock:
+            if self.id_token and self.id_token != failed_token:
+                return True
+            try:
+                return bool(self.restore())
+            except Exception:
+                return False
 
     def _http_session(self):
         if self._connect_session is None:
@@ -277,24 +314,35 @@ class FirebaseDesktopClient:
         if not self.id_token or not self.user:
             return {}
         url = self._document_url("connect")
-        headers = {"Authorization": "Bearer " + self.id_token}
         session = self._http_session()
-        if session is not None:
-            response = session.get(url, headers=headers, timeout=10)
-            if response.status_code == 404:
-                return {}
-            response.raise_for_status()
-            document = response.json()
-        else:
-            request = Request(url, headers=headers)
-            try:
-                with urlopen(request, timeout=10) as response:
-                    document = json.loads(response.read().decode("utf-8"))
-            except HTTPError as exc:
-                if exc.code == 404:
+        document = None
+        for attempt in range(2):
+            token = self.id_token
+            headers = {"Authorization": "Bearer " + token}
+            if session is not None:
+                response = session.get(url, headers=headers, timeout=10)
+                self._capture_server_date(response.headers.get("Date"))
+                if response.status_code == 401 and attempt == 0 and self._refresh_token_if_needed(token):
+                    continue
+                if response.status_code == 404:
                     return {}
-                raise
-        raw_fields = document.get("fields") or {}
+                response.raise_for_status()
+                document = response.json()
+                break
+            else:
+                request = Request(url, headers=headers)
+                try:
+                    with urlopen(request, timeout=10) as response:
+                        self._capture_server_date(response.headers.get("Date"))
+                        document = json.loads(response.read().decode("utf-8"))
+                    break
+                except HTTPError as exc:
+                    if exc.code == 401 and attempt == 0 and self._refresh_token_if_needed(token):
+                        continue
+                    if exc.code == 404:
+                        return {}
+                    raise
+        raw_fields = (document or {}).get("fields") or {}
         result = {}
         for key, value in raw_fields.items():
             if not isinstance(value, dict):
@@ -322,7 +370,7 @@ class FirebaseDesktopClient:
         encoded = {}
         mask = []
         for key, value in fields.items():
-            mask.append(("updateMask.fieldPaths", key))
+            mask.append(("updateMask.fieldPaths", self._firestore_field_path(key)))
             if isinstance(value, bool):
                 encoded[key] = {"booleanValue": value}
             elif isinstance(value, int):
@@ -332,12 +380,24 @@ class FirebaseDesktopClient:
             else:
                 encoded[key] = {"stringValue": str(value)}
         url = self._document_url("connect") + "?" + urlencode(mask)
-        headers = {"Authorization": "Bearer " + self.id_token, "Content-Type": "application/json"}
         body = {"fields": encoded}
         session = self._http_session()
-        if session is not None:
-            response = session.patch(url, json=body, headers=headers, timeout=10)
-            response.raise_for_status()
-        else:
-            _post_json(url, body, {"Authorization": "Bearer " + self.id_token}, method="PATCH")
+        for attempt in range(2):
+            token = self.id_token
+            headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+            if session is not None:
+                response = session.patch(url, json=body, headers=headers, timeout=10)
+                self._capture_server_date(response.headers.get("Date"))
+                if response.status_code == 401 and attempt == 0 and self._refresh_token_if_needed(token):
+                    continue
+                response.raise_for_status()
+                return
+            else:
+                try:
+                    _post_json(url, body, {"Authorization": "Bearer " + token}, method="PATCH")
+                    return
+                except Exception as exc:
+                    if attempt == 0 and "UNAUTHENTICATED" in str(exc).upper() and self._refresh_token_if_needed(token):
+                        continue
+                    raise
 

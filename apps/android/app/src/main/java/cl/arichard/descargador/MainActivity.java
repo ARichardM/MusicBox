@@ -277,6 +277,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private cl.arichard.descargador.util.WaveBinder miniBinder;
     private Song miniBoundSong;
     private String miniRemoteTrackKey = "";
+    private boolean miniRemotePlayingState = false;
     private final cl.arichard.descargador.data.DeviceConnectManager.Listener connectListener =
             new cl.arichard.descargador.data.DeviceConnectManager.Listener() {
                 @Override public void onConnectStateChanged() { updateMiniPlayer(); }
@@ -993,10 +994,10 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         Song song = new Song(0, result.getTitle(), result.getChannel(), "YouTube", result.getDurationSeconds() * 1000L,
                 "youtube:" + result.getId(), "YouTube", 0);
         menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Reproducir a continuación")).setOnMenuItemClickListener(item -> {
-            PlayerManager.getInstance().enqueue(song, true); Toast.makeText(MainActivity.this, cl.arichard.descargador.util.Tr.t("Agregada a continuación"), Toast.LENGTH_SHORT).show(); return true;
+            cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this).enqueueSong(song, true); Toast.makeText(MainActivity.this, cl.arichard.descargador.util.Tr.t("Agregada a continuación"), Toast.LENGTH_SHORT).show(); return true;
         });
         menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Agregar a la cola")).setOnMenuItemClickListener(item -> {
-            PlayerManager.getInstance().enqueue(song, false); Toast.makeText(MainActivity.this, cl.arichard.descargador.util.Tr.t("Agregada a la cola"), Toast.LENGTH_SHORT).show(); return true;
+            cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this).enqueueSong(song, false); Toast.makeText(MainActivity.this, cl.arichard.descargador.util.Tr.t("Agregada a la cola"), Toast.LENGTH_SHORT).show(); return true;
         });
         menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Ver alternativas")).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.util.SongAlternativesSheet.show(MainActivity.this, song, MainActivity.this::refreshPlaylistsView); return true;
@@ -2180,7 +2181,14 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                 Collections.shuffle(shuffled);
                 rememberPlaybackSource();
                 List<Song> local = PlaylistManager.getInstance(this).preferLocalCopies(shuffled, allSongs);
-                PlayerManager.getInstance().playSong(local.get(0), local, false);
+                cl.arichard.descargador.data.DeviceConnectManager connect =
+                        cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+                if (connect.isControllingRemote()) {
+                    PlayerManager pm = PlayerManager.getInstance();
+                    connect.playSong(local.get(0), local, pm.getSourceType(), pm.getSourceName(), true);
+                } else {
+                    PlayerManager.getInstance().playSong(local.get(0), local, false);
+                }
             } else {
                 Toast.makeText(this, cl.arichard.descargador.util.Tr.t("No hay canciones para reproducir"), Toast.LENGTH_SHORT).show();
             }
@@ -2619,10 +2627,10 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private void showSongMenu(Song song, View anchor) {
         PopupMenu popup = new PopupMenu(this, anchor);
         menuAction(popup, cl.arichard.descargador.util.Tr.t("Reproducir a continuación"), R.drawable.ic_skip_next, false).setOnMenuItemClickListener(item -> {
-            PlayerManager.getInstance().enqueue(song, true); return true;
+            cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).enqueueSong(song, true); return true;
         });
         menuAction(popup, cl.arichard.descargador.util.Tr.t("Agregar a la cola"), R.drawable.ic_queue, false).setOnMenuItemClickListener(item -> {
-            PlayerManager.getInstance().enqueue(song, false); return true;
+            cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).enqueueSong(song, false); return true;
         });
         menuAction(popup, cl.arichard.descargador.util.Tr.t("Agregar a playlist"), R.drawable.ic_playlist, false).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.util.SongActions.addToPlaylist(this, song, this::refreshPlaylistsView); return true;
@@ -3292,12 +3300,18 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
             }
             String cover = remote.track.coverUrl();
             String key = remote.id + "|" + remote.track.videoId + "|" + remote.track.title;
-            if (imgMiniCover != null && !key.equals(miniRemoteTrackKey)) {
+            boolean dispPlaying = connect.isDisplayPlaying();
+            boolean trackChanged = !key.equals(miniRemoteTrackKey);
+            if (trackChanged) {
                 miniRemoteTrackKey = key;
-                CoverArtLoader.getInstance().loadSongCover(cover, imgMiniCover);
+                if (imgMiniCover != null) CoverArtLoader.getInstance().loadSongCover(cover, imgMiniCover);
+            }
+            if (trackChanged || dispPlaying != miniRemotePlayingState) {
+                miniRemotePlayingState = dispPlaying;
+                if (songAdapter != null) songAdapter.refreshPlayingIndicator();
             }
             if (btnMiniPlayPause != null) {
-                btnMiniPlayPause.setImageResource(connect.isDisplayPlaying() ? R.drawable.ic_pause : R.drawable.ic_play_arrow);
+                btnMiniPlayPause.setImageResource(dispPlaying ? R.drawable.ic_pause : R.drawable.ic_play_arrow);
             }
             showMiniLoading(connect.isDisplayLoading());
             int pos = connect.getDisplayPositionMs();
@@ -3309,7 +3323,11 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
             }
             return;
         }
-        miniRemoteTrackKey = "";
+        if (!miniRemoteTrackKey.isEmpty()) {
+            miniRemoteTrackKey = "";
+            miniRemotePlayingState = false;
+            if (songAdapter != null) songAdapter.refreshPlayingIndicator();
+        }
         if (imgMiniDeviceIcon != null) imgMiniDeviceIcon.setVisibility(View.GONE);
         if (txtMiniArtist != null) txtMiniArtist.setTextColor(secondary);
         Song current = PlayerManager.getInstance().getCurrentSong();

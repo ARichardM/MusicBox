@@ -114,6 +114,7 @@
     const refresh = () => {
       const opt = select.selectedOptions[0];
       text.textContent = labelOf(select);
+      button.title = text.textContent;
       wrap.classList.toggle('mb-disabled', select.disabled);
       wrap.classList.toggle('mb-filtering', isArtist && !!select.value);
       button.disabled = select.disabled;

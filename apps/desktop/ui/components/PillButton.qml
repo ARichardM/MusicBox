@@ -64,6 +64,7 @@ AbstractButton {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
+                visible: control.text !== ""
                 text: control.text
                 color: control.foreground
                 font.pixelSize: 13

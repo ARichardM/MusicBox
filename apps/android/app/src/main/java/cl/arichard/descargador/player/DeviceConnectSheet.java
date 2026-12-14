@@ -51,6 +51,7 @@ public final class DeviceConnectSheet implements DeviceConnectManager.Listener {
     }
 
     private void open() {
+        connect.refreshNow();
         dialog = new BottomSheetDialog(activity);
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);

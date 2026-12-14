@@ -58,7 +58,7 @@ class ConnectControllerTests(unittest.TestCase):
             "name": "Old Browser",
             "platform": "web",
             "online": True,
-            "heartbeatAt": now_ms - 200_000,
+            "heartbeatAt": now_ms - 360_000,
         }
         cmd = {
             "cmdId": "cmd-99",
@@ -92,10 +92,10 @@ class ConnectControllerTests(unittest.TestCase):
                 "id": "web-1", "name": "Chrome", "platform": "web",
                 "online": True, "heartbeatAt": now_ms - milliseconds_ago})}
 
-        self.assertEqual(1, len(cc.parse_connect_document(fields(90_000), "win-1", now_ms)["devices"]),
-                         "Un equipo en reposo sigue conectado")
-        self.assertEqual(0, len(cc.parse_connect_document(fields(150_000), "win-1", now_ms)["devices"]),
-                         "Sin latido durante dos minutos y medio, ya no está")
+        self.assertEqual(1, len(cc.parse_connect_document(fields(180_000), "win-1", now_ms)["devices"]),
+                         "Un equipo en reposo sigue conectado hasta 5 minutos")
+        self.assertEqual(0, len(cc.parse_connect_document(fields(360_000), "win-1", now_ms)["devices"]),
+                         "Sin latido durante más de cinco minutos, ya no está")
 
     def test_controller_auto_attaches_controls_remote_and_transfers(self):
         app = QApplication.instance() or QApplication([])
@@ -222,6 +222,173 @@ class ConnectControllerTests(unittest.TestCase):
             bridge._connect.stop(mark_offline=False)
             root.close()
             engine.deleteLater()
+            app.processEvents()
+
+    def test_idle_heartbeat_does_not_hijack_and_cloud_escapes_and_refreshes_401(self):
+        import musicbox_cloud as mc
+        import tempfile
+        from PySide6.QtCore import QSettings
+        import musicbox_desktop as module
+
+        # 1. Firestore field path quoting for hyphenated keys
+        self.assertEqual(mc.FirebaseDesktopClient._firestore_field_path("dev_abc123"), "dev_abc123")
+        self.assertEqual(mc.FirebaseDesktopClient._firestore_field_path("cmd_phone-1"), "`cmd_phone-1`")
+
+        # 2. Paused remote device does NOT auto-hijack local playback, and idle heartbeats keep updatedAt stable
+        cloud = _FakeCloud()
+        local_state = {"playing": False, "loading": False, "positionMs": 0, "durationMs": 0,
+                       "volume": 0.8, "muted": False, "shuffle": False, "repeat": 0,
+                       "sourceType": "songs", "sourceName": "", "track": None, "queue": [], "queueIndex": 0}
+        ctrl = cc.ConnectController(cloud, "win-1", lambda: dict(local_state), lambda _c: None)
+        ctrl._patch_async = cloud.patch_connect
+        ctrl._active = True
+        now_ms = int(time.time() * 1000)
+        ctrl.publish_local_state(force=True, claim_active=False)
+        first_upd = json.loads(cloud.doc["dev_win-1"])["updatedAt"]
+        time.sleep(0.02)
+        ctrl.publish_local_state(force=True, claim_active=False)
+        second_upd = json.loads(cloud.doc["dev_win-1"])["updatedAt"]
+        self.assertEqual(first_upd, second_upd, "Latidos sin cambio no deben mover updatedAt")
+
+        paused_phone = {
+            "id": "phone-1", "name": "Samsung", "platform": "android", "online": True,
+            "active": True, "playing": False, "positionMs": 12_000, "durationMs": 294_000,
+            "updatedAt": now_ms + 5000, "heartbeatAt": now_ms + 5000,
+            "track": {"videoId": "yEnJ57zM12A", "title": "Stay Alive", "artist": "Emilia", "durationMs": 294_000},
+        }
+        ctrl._apply_snapshot({"activeDeviceId": "phone-1", "dev_phone-1": json.dumps(paused_phone)})
+        self.assertFalse(ctrl.is_controlling_remote(), "Un dispositivo pausado no debe secuestrar el reproductor local")
+        ctrl.stop(mark_offline=False)
+
+        # 3. Remote crossfade uses remote track duration & wave, never stale local _current
+        with tempfile.TemporaryDirectory(prefix="musicbox-remote-cf-") as tmp:
+            settings = QSettings(str(Path(tmp) / "settings.ini"), QSettings.IniFormat)
+            bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            bridge.setCrossfadeSeconds(5)
+            bridge._current = {"title": "Local 4m", "path": str(Path(tmp) / "local.mp3")}
+            bridge._waves[bridge._current["path"]] = {"coarse": [0.5] * 120, "durationMs": 245_000, "audibleEndMs": 240_000}
+            bridge._connect._active = True
+            bridge._connect._online_devices = [{
+                "id": "phone-1", "name": "Samsung", "platform": "android", "online": True,
+                "active": True, "playing": True, "positionMs": 244_000, "durationMs": 294_024,
+                "updatedAt": now_ms, "heartbeatAt": now_ms, "repeat": 0,
+                "track": {"videoId": "yEnJ57zM12A", "title": "Stay Alive", "artist": "Emilia", "durationMs": 294_024},
+                "queue": [
+                    {"videoId": "yEnJ57zM12A", "title": "Stay Alive", "artist": "Emilia", "durationMs": 294_024},
+                    {"videoId": "abcDEF12345", "title": "Next Song", "artist": "Artist", "durationMs": 200_000},
+                ],
+                "queueIndex": 0,
+            }]
+            bridge._connect._controlled_device_id = "phone-1"
+            self.assertEqual(bridge.crossfadeEndMs, 294_024)
+            self.assertEqual(bridge.currentWave, {})
+            self.assertEqual(bridge.crossfadeZoneMs, 5000)
+            bridge._listening_timer.stop()
+            bridge._device_timer.stop()
+            bridge._connect.stop(mark_offline=False)
+
+    def test_v2_remote_queue_actions_autoplay_source_and_explicit_commands(self):
+        import tempfile
+        from PySide6.QtCore import QSettings
+        import musicbox_desktop as module
+
+        app = QApplication.instance() or QApplication([])
+        cloud = _FakeCloud()
+        now_ms = int(time.time() * 1000)
+
+        with tempfile.TemporaryDirectory(prefix="musicbox-connect-v2-") as tmp:
+            settings = QSettings(str(Path(tmp) / "settings.ini"), QSettings.IniFormat)
+            bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            bridge._connect._cloud = cloud
+            bridge._connect._patch_async = cloud.patch_connect
+            bridge._connect._active = True
+            bridge._connect._online_devices = [{
+                "id": "phone-1", "name": "Samsung", "platform": "android", "online": True,
+                "active": True, "playing": True, "positionMs": 15_000, "durationMs": 200_000,
+                "updatedAt": now_ms, "heartbeatAt": now_ms, "shuffle": True, "repeat": 2,
+                "autoplay": True, "sourceType": "playlist", "sourceName": "driving",
+                "queueOffset": 10, "queueTotal": 186, "queueIndex": 1,
+                "track": {"videoId": "bbbbbbbbbbb", "title": "Song B", "artist": "Art B", "durationMs": 200_000},
+                "queue": [
+                    {"videoId": "aaaaaaaaaaa", "title": "Song A", "artist": "Art A", "durationMs": 180_000},
+                    {"videoId": "bbbbbbbbbbb", "title": "Song B", "artist": "Art B", "durationMs": 200_000},
+                    {"videoId": "ccccccccccc", "title": "Song C", "artist": "Art C", "durationMs": 210_000},
+                ],
+            }]
+            bridge._connect._controlled_device_id = "phone-1"
+
+            # Remote queue, UP NEXT, playback source, autoplay all exposed via MusicBoxBridge
+            self.assertEqual(len(bridge.queue), 3)
+            self.assertEqual(bridge.queueIndex, 1)
+            self.assertEqual(bridge.playbackSourceKind, "Playlist")
+            self.assertEqual(bridge.playbackSourceName, "driving")
+            self.assertTrue(bridge.autoplay)
+            self.assertGreaterEqual(len(bridge.sideUpcoming), 2)
+            self.assertTrue(bridge.sideUpcoming[0]["repeating"])
+
+            # Remote jump
+            bridge.playQueueIndex(2)
+            cmd = json.loads(cloud.doc["cmd_phone-1"])
+            self.assertEqual(cmd["action"], "play_queue_index")
+            self.assertEqual(cmd["value"], 12)
+
+            # Remote enqueue next
+            bridge.playNextTrack({"id": "ddddddddddd", "title": "Song D", "artist": "Art D", "duration": 190})
+            cmd = json.loads(cloud.doc["cmd_phone-1"])
+            self.assertEqual(cmd["action"], "enqueue_next")
+            self.assertEqual(len(bridge.queue), 4)
+
+            # Remote move
+            bridge.moveQueueItem(3, 1)
+            cmd = json.loads(cloud.doc["cmd_phone-1"])
+            self.assertEqual(cmd["action"], "move_queue")
+            self.assertEqual(cmd["fromIndex"], 13)
+            self.assertEqual(cmd["toIndex"], 11)
+
+            # Remote remove
+            bridge.removeQueueItem(0)
+            cmd = json.loads(cloud.doc["cmd_phone-1"])
+            self.assertEqual(cmd["action"], "remove_queue")
+            self.assertEqual(cmd["value"], 10)
+
+            # Remote autoplay toggle
+            bridge.setAutoplay(False)
+            cmd = json.loads(cloud.doc["cmd_phone-1"])
+            self.assertEqual(cmd["action"], "autoplay")
+            self.assertEqual(cmd["value"], 0)
+            self.assertFalse(bridge.autoplay)
+
+            # Remote clear
+            bridge.clearQueue()
+            cmd = json.loads(cloud.doc["cmd_phone-1"])
+            self.assertEqual(cmd["action"], "clear_queue")
+            self.assertEqual(len(bridge.queue), 1)
+
+            # Incoming commands on local Desktop queue
+            bridge._connect.claim_local_playback()
+            bridge._online_queue = [
+                {"id": "aaaaaaaaaaa", "video_id": "aaaaaaaaaaa", "url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "title": "A", "artist": "X"},
+                {"id": "bbbbbbbbbbb", "video_id": "bbbbbbbbbbb", "url": "https://www.youtube.com/watch?v=bbbbbbbbbbb", "title": "B", "artist": "Y"},
+                {"id": "ccccccccccc", "video_id": "ccccccccccc", "url": "https://www.youtube.com/watch?v=ccccccccccc", "title": "C", "artist": "Z"},
+            ]
+            bridge._online_index = 0
+            bridge._current = dict(bridge._online_queue[0])
+            bridge._execute_connect_command({"action": "shuffle", "value": 1})
+            self.assertTrue(bridge._shuffle)
+            bridge._execute_connect_command({"action": "shuffle", "value": 1})
+            self.assertTrue(bridge._shuffle, "Explicit shuffle=1 must be idempotent")
+            bridge._execute_connect_command({"action": "enqueue_next", "track": {"videoId": "eeeeeeeeeee", "title": "E", "artist": "W"}})
+            self.assertEqual(bridge._online_queue[1]["video_id"], "eeeeeeeeeee")
+            bridge._execute_connect_command({"action": "move_queue", "fromIndex": 1, "toIndex": 3})
+            self.assertEqual(bridge._online_queue[3]["video_id"], "eeeeeeeeeee")
+            bridge._execute_connect_command({"action": "remove_queue", "value": 3})
+            self.assertEqual(len(bridge._online_queue), 3)
+            bridge._execute_connect_command({"action": "autoplay", "value": 0})
+            self.assertFalse(bridge.autoplay)
+
+            bridge._listening_timer.stop()
+            bridge._device_timer.stop()
+            bridge._connect.stop(mark_offline=False)
             app.processEvents()
 
 

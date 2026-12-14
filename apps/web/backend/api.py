@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import json
 import logging
 import os
 import re
@@ -36,7 +37,7 @@ from pydantic import BaseModel, Field
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("musicbox.web")
 
-app = FastAPI(title="MusicBox Web API", version="2.4.19")
+app = FastAPI(title="MusicBox Web API", version="2.5.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -158,11 +159,13 @@ async def health():
     return {
         "status": "ok",
         "app": "MusicBox Web",
-        "version": "2.4.19",
+        "version": "2.5.0",
         "build": "release-v2419",
         "has_cookies": COOKIE_PATH.is_file() and COOKIE_PATH.stat().st_size > 0,
         "stream_blocked": provider_blocked(),
         "downloads_enabled": web_downloads_enabled(),
+        "firebase_configured": _resolve_web_firebase_config() is not None,
+        "server_time_ms": int(time.time() * 1000),
     }
 
 
@@ -633,6 +636,68 @@ async def animated_artwork(title: str = Query(max_length=300), artist: str = Que
 FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
 if not FRONTEND_DIR.is_dir():
     FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+
+def _resolve_web_firebase_config() -> dict | str | None:
+    """Devuelve el JS literal o el dict público de Firebase Web si existe archivo, variable de entorno o config local."""
+    static_file = FRONTEND_DIR / "runtime-config.js"
+    if static_file.is_file():
+        try:
+            text = static_file.read_text(encoding="utf-8-sig")
+            if "MUSICBOX_FIREBASE_CONFIG" in text and not re.search(r"MUSICBOX_FIREBASE_CONFIG\s*=\s*null\b", text):
+                return text
+        except OSError:
+            pass
+
+    raw_json = os.environ.get("MUSICBOX_FIREBASE_CONFIG_JSON", "").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict) and parsed.get("apiKey") and parsed.get("projectId"):
+                parsed.setdefault("authDomain", f"{parsed['projectId']}.firebaseapp.com")
+                return parsed
+        except ValueError:
+            pass
+
+    env_key = os.environ.get("MUSICBOX_FIREBASE_API_KEY", "").strip()
+    env_project = os.environ.get("MUSICBOX_FIREBASE_PROJECT_ID", "").strip()
+    if env_key and env_project:
+        return {
+            "apiKey": env_key,
+            "authDomain": os.environ.get("MUSICBOX_FIREBASE_AUTH_DOMAIN", "").strip() or f"{env_project}.firebaseapp.com",
+            "projectId": env_project,
+        }
+
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "desktop_firebase_config.json", here.parent / "desktop_firebase_config.json", here.parent.parent.parent / "desktop_firebase_config.json"):
+        if candidate.is_file():
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8-sig"))
+                api_key = str(data.get("api_key") or data.get("apiKey") or "").strip()
+                project_id = str(data.get("project_id") or data.get("projectId") or "").strip()
+                if api_key and project_id:
+                    return {
+                        "apiKey": api_key,
+                        "authDomain": str(data.get("auth_domain") or data.get("authDomain") or f"{project_id}.firebaseapp.com").strip(),
+                        "projectId": project_id,
+                    }
+            except (OSError, ValueError):
+                pass
+    return None
+
+
+@app.get("/runtime-config.js")
+async def runtime_config_js():
+    resolved = _resolve_web_firebase_config()
+    if isinstance(resolved, str):
+        body = resolved
+    elif isinstance(resolved, dict):
+        body = "window.MUSICBOX_FIREBASE_CONFIG = " + json.dumps(resolved, ensure_ascii=False) + ";\n"
+    else:
+        body = "window.MUSICBOX_FIREBASE_CONFIG = null;\n"
+    return Response(content=body, media_type="application/javascript; charset=utf-8",
+                    headers={"Cache-Control": "no-store"})
+
 
 class RevalidatedStaticFiles(StaticFiles):
     """Sin Cache-Control el navegador podía seguir usando un JS viejo con la misma URL tras un despliegue.

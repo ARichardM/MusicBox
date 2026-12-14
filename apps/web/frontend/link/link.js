@@ -142,30 +142,59 @@
   }
   button.disabled = false;
 
+  async function finishApproval(targetCode, result) {
+    const credential = firebase.auth.GoogleAuthProvider.credentialFromResult(result);
+    const session = sessionFromCredential(credential, result && result.user);
+    if (!session) throw Object.assign(new Error(t.failed), { code: 'musicbox/no-credential' });
+    const reply = await postJson(APPROVE_ENDPOINT, { code: targetCode, session: session });
+    if (reply.status === 404 || reply.status === 409) {
+      finished = true;
+      button.disabled = true;
+      say(t.expired, 'error');
+      return;
+    }
+    if (!reply.ok) throw Object.assign(new Error(t.failed), { code: 'musicbox/approve' });
+    finished = true;
+    button.disabled = true;
+    button.textContent = t.done;
+    say(t.done, 'ok');
+    $('foot').textContent = t.foot;
+  }
+
+  // Si regresamos de un redirect de Google en móvil, completamos la aprobación automáticamente.
+  auth.getRedirectResult().then(async (result) => {
+    const pendingCode = sessionStorage.getItem('musicbox_link_code') || code;
+    if (!result || !result.user) return;
+    sessionStorage.removeItem('musicbox_link_code');
+    setBusy(true, t.working);
+    try {
+      await finishApproval(pendingCode, result);
+    } catch (_) {
+      say(t.failed, 'error');
+      setBusy(false);
+    }
+  }).catch(() => {
+    sessionStorage.removeItem('musicbox_link_code');
+  });
+
   async function approve() {
     if (busy || finished) return;
     setBusy(true, t.working);
+    const provider = new firebase.auth.GoogleAuthProvider();
     try {
-      const provider = new firebase.auth.GoogleAuthProvider();
       const result = await auth.signInWithPopup(provider);
-      const credential = firebase.auth.GoogleAuthProvider.credentialFromResult(result);
-      const session = sessionFromCredential(credential, result && result.user);
-      if (!session) throw Object.assign(new Error(t.failed), { code: 'musicbox/no-credential' });
-      const reply = await postJson(APPROVE_ENDPOINT, { code: code, session: session });
-      if (reply.status === 404 || reply.status === 409) {
-        finished = true;
-        button.disabled = true;
-        say(t.expired, 'error');
-        return;
-      }
-      if (!reply.ok) throw Object.assign(new Error(t.failed), { code: 'musicbox/approve' });
-      finished = true;
-      button.disabled = true;
-      button.textContent = t.done;
-      say(t.done, 'ok');
-      $('foot').textContent = t.foot;
+      await finishApproval(code, result);
     } catch (error) {
       const reason = error && error.code;
+      if (reason === 'auth/popup-blocked' || reason === 'auth/operation-not-supported-in-this-environment' || reason === 'musicbox/no-credential') {
+        try {
+          sessionStorage.setItem('musicbox_link_code', code);
+          await auth.signInWithRedirect(provider);
+          return;
+        } catch (_) {
+          sessionStorage.removeItem('musicbox_link_code');
+        }
+      }
       if (reason === 'auth/popup-closed-by-user' || reason === 'auth/cancelled-popup-request') {
         say(t.cancelled, 'error');
       } else if (reason === 'auth/popup-blocked') {

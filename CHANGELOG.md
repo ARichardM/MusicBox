@@ -1,5 +1,20 @@
 # Historial de versiones
 
+## 2.5.0 — 13 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **MusicBox Connect v2 con control total:** detección en vivo y control completo entre dispositivos (reproducción, progreso, volumen, silencio, aleatorio, repetición, autoplay, reproducción remota, salto por índice, reordenamiento, eliminación y vaciado de cola).
+- **Cola compartida completa y sincronizada:** hasta 350 canciones en formato compacto preservando el orden exacto de la playlist entre dispositivos, con ventana circular en *Repetir todo*, carátulas siempre válidas y resaltado de la pista activa remota en las listas.
+- **Inicio de sesión por QR mejorado:** QR siempre visible en escritorio/web con contador de expiración, refresco automático y aprobación directa desde la app Android.
+- Versión de aplicación `2.5.0` (`versionCode 38`).
+
+### Windows y Web
+
+- **Paneles acoplados y reproductor redimensionable:** la cola y la letra se ubican a la derecha del reproductor reajustando el espacio sin solapar la lista; el ancho del reproductor lateral es ajustable y se guarda en la cuenta.
+- **Playlists rápidas en la barra lateral:** acceso directo a las playlists más reproducidas con botón de creación, adaptable tanto expandida como colapsada.
+- **Interfaz unificada y limpia:** consistencia visual en botones y filtros, controles compactos en ventanas angostas, botón de letra oculto cuando no hay letra disponible, desplazamiento horizontal automático en títulos largos, conteo de reproducciones en Web, icono de descarga más visible y corrección visual del crossfade en escritorio, y eliminación de parpadeos en sugerencias.
+
 ## 2.4.19 — 12 de diciembre de 2026
 
 ### Windows y Web

@@ -463,11 +463,21 @@ public class SongAdapter extends RecyclerView.Adapter<SongAdapter.SongViewHolder
         cl.arichard.descargador.util.SafeTap.installRowTap(holder.itemView);
     }
 
+    public void refreshPlayingIndicator() {
+        if (getItemCount() > 0) notifyItemRangeChanged(0, getItemCount(), SELECTION);
+    }
+
     /** Todo lo que cambia al seleccionar: resalte, marca, botones y el sello de descargada. Se repite sin tocar la portada. */
     private void bindSelection(SongViewHolder holder, Song song, boolean animate) {
         boolean isSelected = selectedPaths.contains(song.getPath());
-        Song current = PlayerManager.getInstance().getCurrentSong();
-        boolean isPlayingThis = !selectionMode && current != null && current.getPath() != null && current.getPath().equals(song.getPath());
+        cl.arichard.descargador.data.DeviceConnectManager connect =
+                cl.arichard.descargador.data.DeviceConnectManager.getInstance(context);
+        Song current = connect.getDisplaySong();
+        boolean samePath = current != null && current.getPath() != null && current.getPath().equals(song.getPath());
+        String curVid = current != null ? current.getVideoId() : null;
+        String songVid = song.getVideoId();
+        boolean sameVid = curVid != null && !curVid.isEmpty() && curVid.equals(songVid);
+        boolean isPlayingThis = !selectionMode && (samePath || sameVid);
 
         int accentColor = AccentColors.getColor(holder.itemView.getContext(), R.color.accent);
         int primaryTextColor = AccentColors.getColor(holder.itemView.getContext(), R.color.text_primary);
@@ -483,7 +493,7 @@ public class SongAdapter extends RecyclerView.Adapter<SongAdapter.SongViewHolder
             holder.btnMenu.setVisibility(View.GONE);
         } else {
             holder.itemView.setBackgroundResource(isPlayingThis ? R.drawable.bg_song_playing : 0);
-            holder.imgIndicator.setImageResource(PlayerManager.getInstance().isPlaying() ? R.drawable.ic_pause : R.drawable.ic_play_arrow);
+            holder.imgIndicator.setImageResource(connect.isDisplayPlaying() ? R.drawable.ic_pause : R.drawable.ic_play_arrow);
             holder.itemView.setContentDescription(song.getTitle() + (isPlayingThis ? cl.arichard.descargador.util.Tr.t(" · Canción actual") : ""));
             if (isPlayingThis) {
                 holder.txtTitle.setTextColor(accentColor);

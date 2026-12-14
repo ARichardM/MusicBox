@@ -144,7 +144,16 @@
         button.onclick = async () => {
           const row = historyState.selected;
           if (button.dataset.action === 'open' && row) playTrack(row.track);
-          else if (button.dataset.action === 'queue' && row) { state.queue.push(row.track); renderQueue(); showToast('Agregada a la cola'); }
+          else if (button.dataset.action === 'queue' && row) {
+            if (window.MusicBoxConnect?.handleRemoteEnqueue?.(row.track, false)) {
+              showToast('Agregada a la cola');
+            } else {
+              state.queue.push(row.track);
+              renderQueue();
+              window.MusicBoxConnect?.schedulePublish?.(250);
+              showToast('Agregada a la cola');
+            }
+          }
           else if (button.dataset.action === 'clear' && await confirmAction('Limpiar historial', '¿Borrar el historial de descargas y de reproducciones? Los archivos guardados se conservan.')) {
             localStorage.removeItem('musicbox_download_history');
             await storage.clearHistory();
