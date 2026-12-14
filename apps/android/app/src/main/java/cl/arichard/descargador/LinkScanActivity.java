@@ -131,7 +131,7 @@ public class LinkScanActivity extends AppearanceActivity {
                             finish();
                             return;
                         }
-                        Log.e("LinkScanActivity", "Google credential error (" + error.getType() + "): " + error.getMessage(), error);
+                        Log.e("LinkScanActivity", "Google credential error (" + error.getClass().getSimpleName() + "): " + error.getMessage(), error);
                         if (error instanceof NoCredentialException) {
                             AppNotice.error(anchor, Tr.t("No hay una cuenta de Google disponible en este dispositivo."));
                         } else {
