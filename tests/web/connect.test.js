@@ -204,3 +204,66 @@ test('MusicBox Connect v2 exposes remote queue, offset, autoplay, source and opt
     Connect._deviceId = prevSelfId;
   }
 });
+
+test('MusicBox Connect clears optimistic overlay as soon as remote ack advances updatedAt and prunes expired devices', () => {
+  const prevDevices = Connect._devices;
+  const prevControlled = Connect._controlledDeviceId;
+  const prevOpt = Connect._optimistic;
+  const prevOptUntil = Connect._optimisticUntil;
+  const prevOptBase = Connect._optimisticBaseUpdatedAt;
+  const prevDocRef = Connect._docRef;
+  const prevRender = Connect.renderUI;
+  const prevTicker = Connect._syncTicker;
+  try {
+    Connect.renderUI = () => {};
+    Connect._syncTicker = () => {};
+    const now = Connect._nowMs();
+    Connect._docRef = {};
+    Connect._controlledDeviceId = 'win-1';
+    Connect._devices = [{
+      id: 'win-1',
+      name: 'PC',
+      platform: 'windows',
+      online: true,
+      playing: true,
+      positionMs: 10000,
+      durationMs: 200000,
+      updatedAt: now - 1000,
+      heartbeatAt: now - 1000,
+    }];
+    Connect._setOptimistic({ playing: false, positionMs: 10000 });
+    assert.equal(Connect._optimistic.playing, false);
+
+    // Remote device confirms pause with a newer updatedAt -> optimistic clears immediately instead of sticking for 2.4s
+    Connect._handleSnapshot({
+      'dev_win-1': JSON.stringify({
+        id: 'win-1',
+        name: 'PC',
+        platform: 'windows',
+        online: true,
+        playing: false,
+        positionMs: 10450,
+        durationMs: 200000,
+        updatedAt: now,
+        heartbeatAt: now,
+      }),
+    });
+    assert.deepEqual(Connect._optimistic, {});
+    assert.equal(Connect._optimisticUntil, 0);
+
+    // Expired remote device is pruned and detached without false-positive remote control
+    Connect._devices[0].heartbeatAt = now - 400000;
+    assert.equal(Connect._pruneExpiredDevices(), true);
+    assert.equal(Connect._devices.length, 0);
+    assert.equal(Connect._controlledDeviceId, '');
+  } finally {
+    Connect._devices = prevDevices;
+    Connect._controlledDeviceId = prevControlled;
+    Connect._optimistic = prevOpt;
+    Connect._optimisticUntil = prevOptUntil;
+    Connect._optimisticBaseUpdatedAt = prevOptBase;
+    Connect._docRef = prevDocRef;
+    Connect.renderUI = prevRender;
+    Connect._syncTicker = prevTicker;
+  }
+});

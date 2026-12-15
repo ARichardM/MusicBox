@@ -82,4 +82,20 @@ class AccountSyncTests(unittest.TestCase):
         self.assertTrue(controller.available); self.assertTrue(controller.open)
         self.assertEqual(controller._generation, generation)
 
+    def test_poll_retries_when_local_playlists_are_dirty(self):
+        bridge = self.bridge
+        section = {"playlists": {"Mix": ["youtube:aaaaaaa0001"], "Favoritos": []},
+                   "onlineTracks": {"aaaaaaa0001": {"title": "A"}}}
+        bridge._sync_base_section = dict(section)
+        bridge._cloud_dirty = True
+        bridge._apply_polled_devices({"uid": "isolated-test", "generation": bridge._cloud_sync_generation,
+                                      "state": {"playlists": section}}, False)
+        bridge._schedule_cloud_save.assert_called_once()
+
+    def test_match_local_ids_extracts_bracket_youtube_id(self):
+        import track_identity as identity
+        rows = [{"path": r"C:\Music\180 - Beach Bunny - Prom Queen (Lyrics) [FOXIF36YPTM].mp3", "title": "Prom Queen"}]
+        matched = identity.match_local_ids(rows, {})
+        self.assertEqual(matched[rows[0]["path"]], "FOXIF36YPTM")
+
 if __name__ == "__main__": unittest.main()

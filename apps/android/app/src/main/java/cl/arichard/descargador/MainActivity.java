@@ -988,21 +988,24 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
     private void showResultMenu(SearchResult result, View anchor) {
         PopupMenu menu = new PopupMenu(MainActivity.this, anchor);
-        menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Agregar a playlist")).setOnMenuItemClickListener(item -> {
-            showAddOnlineToPlaylistDialog(result); return true;
-        });
         Song song = new Song(0, result.getTitle(), result.getChannel(), "YouTube", result.getDurationSeconds() * 1000L,
                 "youtube:" + result.getId(), "YouTube", 0);
-        menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Reproducir a continuación")).setOnMenuItemClickListener(item -> {
+        menuAction(menu, cl.arichard.descargador.util.Tr.t("Reproducir a continuación"), R.drawable.ic_skip_next, false).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this).enqueueSong(song, true); Toast.makeText(MainActivity.this, cl.arichard.descargador.util.Tr.t("Agregada a continuación"), Toast.LENGTH_SHORT).show(); return true;
         });
-        menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Agregar a la cola")).setOnMenuItemClickListener(item -> {
+        menuAction(menu, cl.arichard.descargador.util.Tr.t("Agregar a la cola"), R.drawable.ic_queue, false).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this).enqueueSong(song, false); Toast.makeText(MainActivity.this, cl.arichard.descargador.util.Tr.t("Agregada a la cola"), Toast.LENGTH_SHORT).show(); return true;
         });
-        menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Ver alternativas")).setOnMenuItemClickListener(item -> {
+        menuAction(menu, cl.arichard.descargador.util.Tr.t("Agregar a playlist"), R.drawable.ic_playlist, false).setOnMenuItemClickListener(item -> {
+            showAddOnlineToPlaylistDialog(result); return true;
+        });
+        menuAction(menu, cl.arichard.descargador.util.Tr.t("Canciones similares"), R.drawable.ic_music_note, false).setOnMenuItemClickListener(item -> {
+            cl.arichard.descargador.util.RelatedSongsSheet.show(MainActivity.this, song); return true;
+        });
+        menuAction(menu, cl.arichard.descargador.util.Tr.t("Ver alternativas"), R.drawable.ic_sparkle, false).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.util.SongAlternativesSheet.show(MainActivity.this, song, MainActivity.this::refreshPlaylistsView); return true;
         });
-        menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Información de la canción")).setOnMenuItemClickListener(item -> {
+        menuAction(menu, cl.arichard.descargador.util.Tr.t("Información de la canción"), R.drawable.ic_info, false).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.util.SongInfo.show(MainActivity.this, song); return true;
         });
         menu.show();
@@ -2644,6 +2647,9 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         });
         if (!song.isOnline()) menuAction(popup, cl.arichard.descargador.util.Tr.t("Compartir archivo"), R.drawable.ic_share, false).setOnMenuItemClickListener(item -> {
             shareSong(song); return true;
+        });
+        menuAction(popup, cl.arichard.descargador.util.Tr.t("Canciones similares"), R.drawable.ic_music_note, false).setOnMenuItemClickListener(item -> {
+            cl.arichard.descargador.util.RelatedSongsSheet.show(this, song); return true;
         });
         menuAction(popup, cl.arichard.descargador.util.Tr.t("Ver alternativas"), R.drawable.ic_sparkle, false).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.util.SongAlternativesSheet.show(this, song, this::refreshPlaylistsView); return true;

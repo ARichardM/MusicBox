@@ -64,13 +64,13 @@ Las portadas geométricas se crearon para estas capturas; no son carátulas ofic
 | --- | --- |
 | **Reproductor** | Audio (MP3), video (MP4, incluso para canciones descargadas en local) y letras sincronizadas que recuerdan si decidiste ocultarlas o mostrarlas al cambiar de pista. Incluye **crossfade real** configurable (Off, Auto, 1–12 s) con barra de progreso en relieve de ondas (altos y bajos) que anticipa la mezcla en los silencios finales, portadas animadas, zoom de carátula y selector animado «Reproduciendo desde…» para cambiar de playlist al vuelo. |
 | **Biblioteca** | Canciones locales, carpetas y playlists con portadas cuadradas sin bordes negros, búsqueda reactiva y estado de reproducción. |
-| **Playlists** | Mantén pulsada una playlist y arrástrala para ordenar la biblioteca. Usa «Fijar en Inicio» en su menú para mostrarla en una fila compacta encima de las recomendaciones. Incluye descripción, exportación CSV, importación desde Spotify/YouTube/Deezer/Apple Music/SoundCloud y descarga automática. |
+| **Playlists** | Mantén pulsada una playlist y arrástrala para ordenar la biblioteca. Usa «Fijar en Inicio» en su menú para mostrarla encima de las recomendaciones, o accede desde las **playlists rápidas** de la barra lateral en Windows y Web. Incluye descripción, exportación CSV, importación desde Spotify/YouTube/Deezer/Apple Music/SoundCloud y descarga automática. |
 | **Favoritos** | Aparece en la biblioteca cuando guardas una canción. Se sincroniza entre dispositivos y usa el ID de YouTube para evitar duplicados. |
-| **Clics** | Contador de reproducciones por canción, carpeta y playlist, y estadísticas de tu cuenta. |
-| **Inicio y descubrimiento** | Busca canciones, videos, álbumes, artistas y playlists con filtros y carga progresiva. Las recomendaciones «Para ti» se adaptan a lo que escuchas. |
+| **Clics** | Contador de reproducciones por canción, carpeta y playlist, y estadísticas de tu cuenta sincronizadas en las tres plataformas. |
+| **Inicio y descubrimiento** | Busca canciones, videos, álbumes, artistas y playlists con filtros y carga progresiva. Las recomendaciones «Para ti» se adaptan a lo que escuchas, y el menú `•••` de cada canción ofrece **«Canciones similares»** y **«Ver alternativas»** con vista previa en línea sin alterar la cola actual. |
 | **Artistas** | Página de cada artista con sus canciones más escuchadas, todas sus canciones, álbumes y sencillos. |
 | **Descargas** | Descarga MP3 o MP4 en Windows y Android, con calidad a elegir, progreso e historial. En la web puedes importar y escuchar archivos locales guardados en IndexedDB. |
-| **Cuenta y MusicBox Connect** | Inicia sesión con Google para sincronizar tu biblioteca y preferencias, controlar la reproducción en otro dispositivo y transferir la escucha entre Android, Windows y Web. En Windows y en la web también puedes entrar con un **código QR**: otro dispositivo ya autenticado lo aprueba, sin escribir contraseñas en un equipo ajeno. |
+| **Cuenta y MusicBox Connect** | Inicia sesión con Google para sincronizar tu biblioteca y preferencias en tiempo real, controlar la reproducción y la **cola completa** en otro dispositivo con reloj calibrado y transferir la escucha entre Android, Windows y Web. En Windows y en la web también puedes entrar con un **código QR** siempre visible con contador y refresco automático, aprobado desde Android sin escribir contraseñas. |
 | **Idiomas** | Español e inglés, según el idioma del sistema o el que elijas en Configuración. |
 | **Actualizaciones** | Aviso de versión nueva con sus novedades; en Windows se instala sola y verificada. |
 | **Diseño** | Tema claro/oscuro, color primario personalizable (azul o naranjo), diálogos con desenfoque de fondo (*backdrop blur*), skeleton shimmer y diseño responsive. |
@@ -80,7 +80,7 @@ Las portadas geométricas se crearon para estas capturas; no son carátulas ofic
 ### Web (PWA)
 
 - Disponible directamente en [openmusicbox.duckdns.org](https://openmusicbox.duckdns.org/) sin necesidad de instalación, o instalable como **PWA** en escritorio y móvil.
-- Incluye reproductor ampliado, letras sincronizadas, video, historial y estadísticas. Reordena la cola con ratón, gestos táctiles o teclado y arrastra las barras para controlar el volumen y el progreso.
+- Incluye reproductor lateral redimensionable (con ancho guardado en tu cuenta), paneles acoplados de cola y letras sincronizadas, video, historial, conteo de reproducciones y estadísticas. Reordena la cola con ratón, gestos táctiles o teclado y arrastra las barras para controlar el volumen y el progreso.
 - Sincronización en tiempo real de biblioteca, favoritos y preferencias con Google y Firebase.
 
 ### Android

@@ -1,5 +1,14 @@
 # Historial de versiones
 
+## 2.5.1 — 15 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **«Canciones similares» en toda la app y con vista previa en línea:** disponible desde el menú `•••` de cualquier canción (Inicio/Búsqueda, Mi música, Playlists, Carpetas, Artista y Reproductor). Cada fila permite escuchar vista previa directa dentro del sheet/diálogo sin alterar la cola principal, manteniendo los controles estándar (reproducciones, duración, Favorito y menú contextual unificado con íconos).
+- **Sincronización de playlists confiable de raíz:** renovación automática del token de Firebase tras expirar (HTTP 401) y reintentos automáticos en Windows; persistencia de `needs_upload`, envío inmediato al pasar a segundo plano y protección contra caché offline en Android; reconexión automática, lectura fresca desde servidor y encolado de snapshots concurrentes en Web, además de vinculación automática de archivos descargados con `[videoId]`.
+- **MusicBox Connect sin desfases ni falsos positivos:** calibración de reloj contra el servidor también en Android, limpieza inmediata del estado optimista al recibir confirmación real del equipo remoto, poda automática de dispositivos expirados y baja instantánea por `keepalive` al cerrar pestañas en Web.
+- Versión de aplicación `2.5.1` (`versionCode 39`).
+
 ## 2.5.0 — 13 de diciembre de 2026
 
 ### Android, Windows y Web

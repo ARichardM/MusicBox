@@ -505,15 +505,63 @@ public final class DeviceConnectManager {
     private List<TrackInfo> optimisticQueue;
     private Integer optimisticQueueIndex;
     private long optimisticUntilMs;
+    private long optimisticBaseUpdatedAt;
+    private volatile long serverTimeOffsetMs;
 
     private float volumeBeforeMute = 0.6f;
     private float lastObservedVolume = -1f;
     private ContentObserver volumeObserver;
 
+    private long nowMs() {
+        return System.currentTimeMillis() + serverTimeOffsetMs;
+    }
+
+    private void calibrateServerClockAsync() {
+        new Thread(() -> {
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL("https://firestore.googleapis.com/").openConnection();
+                conn.setRequestMethod("HEAD");
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(4000);
+                conn.connect();
+                long serverDate = conn.getHeaderFieldDate("Date", 0L);
+                if (serverDate > 1_600_000_000_000L) {
+                    serverTimeOffsetMs = serverDate - System.currentTimeMillis();
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "connect-clock-sync").start();
+    }
+
+    private void pruneExpiredDevices() {
+        if (!started) return;
+        long now = nowMs();
+        int before = onlineDevices.size();
+        List<DeviceState> live = new ArrayList<>(before);
+        for (DeviceState d : onlineDevices) {
+            if (d.isOnlineAt(now)) live.add(d);
+        }
+        boolean changed = live.size() != before;
+        if (changed) onlineDevices = live;
+        if (!controlledDeviceId.isEmpty() && !controlledDeviceId.equals(deviceId) && findDevice(controlledDeviceId) == null) {
+            controlledDeviceId = "";
+            clearOptimistic();
+            changed = true;
+        }
+        if (changed) {
+            syncRemoteTicker();
+            notifyChanged();
+        }
+    }
+
     private final Runnable publishRunnable = () -> publishLocalState(false, false);
     private final Runnable heartbeatRunnable = new Runnable() {
         @Override public void run() {
             if (!started) return;
+            pruneExpiredDevices();
             publishLocalState(true, false);
             handler.postDelayed(this, heartbeatInterval());
         }
@@ -547,7 +595,7 @@ public final class DeviceConnectManager {
             schedulePublish(100);
         }
         @Override public void onProgressUpdate(int position, int duration) {
-            if (System.currentTimeMillis() - lastPublishMs > 12_000L && PlayerManager.getInstance().isPlaying()) {
+            if (nowMs() - lastPublishMs > 12_000L && PlayerManager.getInstance().isPlaying()) {
                 schedulePublish(200);
             }
         }
@@ -587,6 +635,7 @@ public final class DeviceConnectManager {
         firstSnapshot = true;
         PlayerManager.getInstance().addListener(localPlaybackListener);
         registerVolumeObserver();
+        calibrateServerClockAsync();
         ensureListenerState();
         publishLocalState(true, false);
         handler.removeCallbacks(heartbeatRunnable);
@@ -657,7 +706,7 @@ public final class DeviceConnectManager {
     }
 
     private void handleSnapshot(Map<String, Object> fields) {
-        long now = System.currentTimeMillis();
+        long now = nowMs();
         ConnectSnapshot parsed = parseConnectDocument(fields, deviceId, now);
         onlineDevices = parsed.onlineDevices;
         activeDeviceId = parsed.activeDeviceId;
@@ -693,7 +742,11 @@ public final class DeviceConnectManager {
             }
         }
 
-        if (System.currentTimeMillis() > optimisticUntilMs) clearOptimistic();
+        DeviceState currentRemote = getControlledDevice();
+        if (now > optimisticUntilMs || (currentRemote != null && optimisticUntilMs > 0L
+                && currentRemote.updatedAt > optimisticBaseUpdatedAt + 50L)) {
+            clearOptimistic();
+        }
         syncRemoteTicker();
         notifyChanged();
     }
@@ -929,7 +982,7 @@ public final class DeviceConnectManager {
     private void claimLocalPlayback() {
         boolean wasRemote = isControllingRemote();
         controlledDeviceId = "";
-        localPinnedAt = System.currentTimeMillis();
+        localPinnedAt = nowMs();
         clearOptimistic();
         if (wasRemote) {
             syncRemoteTicker();
@@ -945,7 +998,7 @@ public final class DeviceConnectManager {
 
     public void publishLocalState(boolean force, boolean claimActive) {
         if (!started || connectDoc == null) return;
-        long now = System.currentTimeMillis();
+        long now = nowMs();
         PlayerManager pm = PlayerManager.getInstance();
         Song current = pm.getCurrentSong();
         boolean playing = pm.isPlaying();
@@ -1033,7 +1086,7 @@ public final class DeviceConnectManager {
 
     private void publishOffline() {
         try {
-            long now = System.currentTimeMillis();
+            long now = nowMs();
             JSONObject obj = new JSONObject();
             obj.put("id", deviceId);
             obj.put("name", deviceName);
@@ -1073,7 +1126,7 @@ public final class DeviceConnectManager {
     }
 
     public List<DeviceState> getAvailableDevices() {
-        long now = System.currentTimeMillis();
+        long now = nowMs();
         List<DeviceState> result = new ArrayList<>();
         boolean hasSelf = false;
         for (DeviceState d : onlineDevices) {
@@ -1094,7 +1147,7 @@ public final class DeviceConnectManager {
     }
 
     public int getOtherOnlineCount() {
-        long now = System.currentTimeMillis();
+        long now = nowMs();
         int count = 0;
         for (DeviceState d : onlineDevices) {
             if (!d.id.equals(deviceId) && d.isOnlineAt(now)) count++;
@@ -1111,7 +1164,7 @@ public final class DeviceConnectManager {
     public TrackInfo getDisplayTrack() {
         DeviceState remote = getControlledDevice();
         if (remote != null) {
-            if (optimisticTrack != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticTrack;
+            if (optimisticTrack != null && nowMs() < optimisticUntilMs) return optimisticTrack;
             return remote.track;
         }
         Song local = PlayerManager.getInstance().getCurrentSong();
@@ -1128,7 +1181,7 @@ public final class DeviceConnectManager {
     public List<Song> getDisplayQueue() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return PlayerManager.getInstance().getQueue();
-        List<TrackInfo> src = (optimisticQueue != null && System.currentTimeMillis() < optimisticUntilMs)
+        List<TrackInfo> src = (optimisticQueue != null && nowMs() < optimisticUntilMs)
                 ? optimisticQueue : remote.queue;
         List<Song> out = new ArrayList<>();
         if (src != null) {
@@ -1144,7 +1197,7 @@ public final class DeviceConnectManager {
     public List<TrackInfo> getDisplayQueueInfo() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return Collections.emptyList();
-        if (optimisticQueue != null && System.currentTimeMillis() < optimisticUntilMs) return new ArrayList<>(optimisticQueue);
+        if (optimisticQueue != null && nowMs() < optimisticUntilMs) return new ArrayList<>(optimisticQueue);
         List<TrackInfo> out = new ArrayList<>(remote.queue);
         if (out.isEmpty() && remote.track != null) out.add(remote.track);
         return out;
@@ -1155,7 +1208,7 @@ public final class DeviceConnectManager {
         if (remote == null) return PlayerManager.getInstance().getCurrentIndex();
         List<TrackInfo> q = getDisplayQueueInfo();
         if (q.isEmpty()) return -1;
-        int idx = (optimisticQueueIndex != null && System.currentTimeMillis() < optimisticUntilMs)
+        int idx = (optimisticQueueIndex != null && nowMs() < optimisticUntilMs)
                 ? optimisticQueueIndex : remote.queueIndex;
         return Math.max(0, Math.min(idx, q.size() - 1));
     }
@@ -1175,7 +1228,7 @@ public final class DeviceConnectManager {
     public boolean isDisplayAutoplay() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return PlayerManager.getInstance().isAutoplay();
-        if (optimisticAutoplay != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticAutoplay;
+        if (optimisticAutoplay != null && nowMs() < optimisticUntilMs) return optimisticAutoplay;
         return remote.autoplay;
     }
 
@@ -1194,7 +1247,7 @@ public final class DeviceConnectManager {
     public boolean isDisplayPlaying() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return PlayerManager.getInstance().isPlaying();
-        if (optimisticPlaying != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticPlaying;
+        if (optimisticPlaying != null && nowMs() < optimisticUntilMs) return optimisticPlaying;
         return remote.playing;
     }
 
@@ -1207,8 +1260,8 @@ public final class DeviceConnectManager {
     public int getDisplayPositionMs() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return PlayerManager.getInstance().getCurrentPosition();
-        if (optimisticPositionMs != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticPositionMs;
-        return remote.estimatedPositionMs(System.currentTimeMillis());
+        if (optimisticPositionMs != null && nowMs() < optimisticUntilMs) return optimisticPositionMs;
+        return remote.estimatedPositionMs(nowMs());
     }
 
     public int getDisplayDurationMs() {
@@ -1220,21 +1273,21 @@ public final class DeviceConnectManager {
     public float getDisplayVolume() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return readSystemVolume();
-        if (optimisticVolume != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticVolume;
+        if (optimisticVolume != null && nowMs() < optimisticUntilMs) return optimisticVolume;
         return remote.volume;
     }
 
     public boolean isDisplayShuffle() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return PlayerManager.getInstance().isShuffle();
-        if (optimisticShuffle != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticShuffle;
+        if (optimisticShuffle != null && nowMs() < optimisticUntilMs) return optimisticShuffle;
         return remote.shuffle;
     }
 
     public int getDisplayRepeat() {
         DeviceState remote = getControlledDevice();
         if (remote == null) return PlayerManager.getInstance().getRepeatMode();
-        if (optimisticRepeat != null && System.currentTimeMillis() < optimisticUntilMs) return optimisticRepeat;
+        if (optimisticRepeat != null && nowMs() < optimisticUntilMs) return optimisticRepeat;
         return remote.repeat;
     }
 
@@ -1474,7 +1527,7 @@ public final class DeviceConnectManager {
     public void selectDevice(String targetDeviceId) {
         if (targetDeviceId == null || targetDeviceId.isEmpty()) return;
         PlayerManager pm = PlayerManager.getInstance();
-        long now = System.currentTimeMillis();
+        long now = nowMs();
 
         if (targetDeviceId.equals(deviceId)) {
             DeviceState previousRemote = getControlledDevice();
@@ -1593,7 +1646,7 @@ public final class DeviceConnectManager {
                              int queueOffset, Boolean shuffle) {
         if (!started || connectDoc == null || targetDeviceId == null || targetDeviceId.isEmpty()) return;
         try {
-            long now = System.currentTimeMillis();
+            long now = nowMs();
             JSONObject cmd = new JSONObject();
             cmd.put("cmdId", UUID.randomUUID().toString());
             cmd.put("fromId", deviceId);
@@ -1632,7 +1685,9 @@ public final class DeviceConnectManager {
     }
 
     private void setOptimistic() {
-        optimisticUntilMs = System.currentTimeMillis() + OPTIMISTIC_TTL_MS;
+        DeviceState remote = getControlledDevice();
+        optimisticBaseUpdatedAt = remote == null ? 0L : remote.updatedAt;
+        optimisticUntilMs = nowMs() + OPTIMISTIC_TTL_MS;
     }
 
     private void clearOptimistic() {
@@ -1647,6 +1702,7 @@ public final class DeviceConnectManager {
         optimisticQueue = null;
         optimisticQueueIndex = null;
         optimisticUntilMs = 0L;
+        optimisticBaseUpdatedAt = 0L;
     }
 
     public void addListener(Listener listener) {

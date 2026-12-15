@@ -448,6 +448,10 @@ const verificationMode = new URLSearchParams(location.search).has('verification'
 let fbApp = null;
 let fbAuth = null;
 let fbDb = null;
+let firebaseListenersAttached = false;
+let cloudSyncInFlight = null;
+let lastCloudSyncAt = 0;
+let cloudRetryTimer = null;
 
 function initFirebase() {
   const firebaseConfig = window.MUSICBOX_FIREBASE_CONFIG;
@@ -481,9 +485,26 @@ async function ensureFirebaseReady() {
   return !!fbAuth;
 }
 
-function setupFirebaseAuthListeners() {
-  initFirebase();
-  if (!fbAuth) return;
+function triggerCloudResyncIfNeeded(force = false) {
+  if (!state.user?.authenticated || !state.user.uid) return;
+  if (!fbAuth?.currentUser || fbAuth.currentUser.uid !== state.user.uid) return;
+  if (force || !cloudBase || Date.now() - lastCloudSyncAt > 30000) {
+    syncWithFirestore(state.user.uid);
+  } else if (cloudSaveAgain) {
+    scheduleCloudSave();
+  }
+}
+
+async function setupFirebaseAuthListeners() {
+  if (firebaseListenersAttached) return;
+  const ready = await ensureFirebaseReady();
+  if (!ready || !fbAuth || firebaseListenersAttached) return;
+  firebaseListenersAttached = true;
+
+  window.addEventListener("online", () => triggerCloudResyncIfNeeded(true));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) triggerCloudResyncIfNeeded(false);
+  });
 
   // Manejar retorno de redirect en caso de que popup haya sido bloqueado
   fbAuth.getRedirectResult().then(async (result) => {
@@ -525,6 +546,19 @@ function setupFirebaseAuthListeners() {
       checkAuthSession();
       window.MusicBoxConnect?.start(fbUser.uid);
       await syncWithFirestore(fbUser.uid);
+    } else if (state.user?.authenticated) {
+      cloudBase = null;
+      stopAccountWatch();
+      showToast("Tu sesión necesita reconectarse para sincronizar tus playlists.", {
+        kind: "error",
+        retry: () => {
+          const overlay = document.getElementById("login-overlay");
+          if (overlay) {
+            overlay.style.display = "flex";
+            window.__musicboxAutoStartQr?.();
+          }
+        }
+      });
     }
   });
 }
@@ -1015,58 +1049,82 @@ async function applyCloudSection(section) {
 }
 
 async function syncWithFirestore(uid, reportErrors=false) {
-  initFirebase();
+  await ensureFirebaseReady();
   if (!fbDb || !uid) return;
-  try {
-    const snap = await fbDb.collection("users").doc(uid).collection("state").doc("musicbox").get();
-    if (state.user?.uid !== uid) return;
-    const remote = snap.exists ? JSON.parse(snap.data().payload || '{}') : {};
-    const section = remote.playlists || { playlists: { Favoritos: [] } };
-    // Merge only a previously known copy of this account. A guest or another account is never uploaded.
-    let incoming = section;
-    const savedBase = localStorage.getItem('musicbox_cloud_base:' + uid);
-    if (savedBase) {
-      const base = JSON.parse(savedBase);
-      const savedLocal = localStorage.getItem('musicbox_cloud_local:' + uid);
-      const local = localStorage.getItem('musicbox_library_owner') === uid
-        ? MusicBoxCore.section(await storage.getAllPlaylists(), await storage.getAllFavorites(), base)
-        : savedLocal ? JSON.parse(savedLocal) : base;
-      incoming = MusicBoxCore.merge(base, local, section);
+  if (cloudSyncInFlight && cloudSyncInFlight.uid === uid) return cloudSyncInFlight.promise;
+  const run = (async () => {
+    try {
+      clearTimeout(cloudRetryTimer);
+      const ref = fbDb.collection("users").doc(uid).collection("state").doc("musicbox");
+      const snap = await ref.get({ source: "server" }).catch(() => ref.get());
+      if (state.user?.uid !== uid) return;
+      const remote = snap.exists ? JSON.parse(snap.data().payload || '{}') : {};
+      const section = remote.playlists || { playlists: { Favoritos: [] } };
+      // Merge only a previously known copy of this account. A guest or another account is never uploaded.
+      let incoming = section;
+      const savedBase = localStorage.getItem('musicbox_cloud_base:' + uid);
+      if (savedBase) {
+        const base = JSON.parse(savedBase);
+        const savedLocal = localStorage.getItem('musicbox_cloud_local:' + uid);
+        const local = localStorage.getItem('musicbox_library_owner') === uid
+          ? MusicBoxCore.section(await storage.getAllPlaylists(), await storage.getAllFavorites(), base)
+          : savedLocal ? JSON.parse(savedLocal) : base;
+        incoming = MusicBoxCore.merge(base, local, section);
+      }
+      await applyCloudSection(incoming);
+      localStorage.setItem('musicbox_library_owner', uid);
+      localStorage.setItem('musicbox_cloud_base:' + uid, JSON.stringify(section));
+      localStorage.setItem('musicbox_cloud_local:' + uid, JSON.stringify(incoming));
+      cloudBase = JSON.parse(JSON.stringify(section));
+      lastCloudSyncAt = Date.now();
+      await registerWebDevice(uid);
+      mergeAccountActivity(remote.activity);
+      watchCloudAccount(uid);
+      const prefs = remote.preferences || {};
+      mergeWebStats(remote.clicks);
+      for (const key of Object.keys(dirtyPreferences)) delete dirtyPreferences[key];
+      Object.assign(dirtyPreferences, JSON.parse(localStorage.getItem('musicbox_pending_prefs:' + uid) || '{}'));
+      applyAccountPreferences(prefs);
+      applyArtworkPreferences({ ...prefs, ...dirtyPreferences });
+      setDarkMode(dirtyPreferences.darkMode ?? prefs.darkMode ?? remote.darkMode ?? (state.theme === 'dark'), false);
+      applyPrimaryColor(dirtyPreferences.accentColor || prefs.accentColor || prefs.primaryColor || state.accent, false);
+      if (dirtyPreferences.language || prefs.language) { state.language = dirtyPreferences.language || prefs.language; localStorage.setItem('musicbox_lang', state.language); applyLanguage(); }
+      const remoteFormat = String(dirtyPreferences.autoFormat || prefs.autoFormat || state.downloadFormat).toLowerCase();
+      if (['mp3','mp4'].includes(remoteFormat)) state.downloadFormat=remoteFormat;
+      const qualityKey=state.downloadFormat==='mp3'?'quality_mp3':'quality_mp4';
+      const quality=Number.parseInt(dirtyPreferences[qualityKey] || prefs[qualityKey] || state.downloadQuality,10);
+      const allowed=state.downloadFormat==='mp3'?[128,192,256,320]:[360,480,720,1080];
+      state.downloadQuality=allowed.includes(quality)?quality:(state.downloadFormat==='mp3'?192:720);
+      localStorage.setItem('musicbox_download_format',state.downloadFormat);localStorage.setItem('musicbox_download_quality',state.downloadQuality);
+      window.scheduleSidebarPlaylistsRefresh?.();
+      if (state.activeView === 'library') {
+        if (activePlaylist && !activePlaylist.kind) {
+          const updated = (await libraryData()).playlists.find(row => row.id === activePlaylist.id);
+          if (updated) await loadPlaylistView(updated);
+          else await loadLibraryView('playlists');
+        } else {
+          await loadLibraryView(libraryFilter);
+        }
+      }
+      if (!window.__musicboxInitialSyncToasted) {
+        window.__musicboxInitialSyncToasted = true;
+        showToast("Biblioteca sincronizada con tu cuenta");
+      }
+      if (!verificationMode) runAutoDownloads();
+      if (JSON.stringify(incoming) !== JSON.stringify(section) || Object.keys(dirtyPreferences).length) scheduleCloudSave();
+    } catch (err) {
+      cloudBase = null;
+      showToast("No se pudo sincronizar. Tus cambios se conservan en este navegador.",{kind:'error',retry:()=>syncWithFirestore(uid,true)});
+      console.warn("[MusicBox] No se pudo leer la biblioteca", err.code || err.message);
+      clearTimeout(cloudRetryTimer);
+      cloudRetryTimer = setTimeout(() => { if (state.user?.uid === uid && navigator.onLine) syncWithFirestore(uid); }, 10000);
+      if(reportErrors)throw err;
+    } finally {
+      if (cloudSyncInFlight?.uid === uid) cloudSyncInFlight = null;
     }
-    await applyCloudSection(incoming);
-    localStorage.setItem('musicbox_library_owner', uid);
-    localStorage.setItem('musicbox_cloud_base:' + uid, JSON.stringify(section));
-    localStorage.setItem('musicbox_cloud_local:' + uid, JSON.stringify(incoming));
-    cloudBase = JSON.parse(JSON.stringify(section));
-    await registerWebDevice(uid);
-    mergeAccountActivity(remote.activity);
-    watchCloudAccount(uid);
-    const prefs = remote.preferences || {};
-    mergeWebStats(remote.clicks);
-    for (const key of Object.keys(dirtyPreferences)) delete dirtyPreferences[key];
-    Object.assign(dirtyPreferences, JSON.parse(localStorage.getItem('musicbox_pending_prefs:' + uid) || '{}'));
-    applyAccountPreferences(prefs);
-    applyArtworkPreferences({ ...prefs, ...dirtyPreferences });
-    setDarkMode(dirtyPreferences.darkMode ?? prefs.darkMode ?? remote.darkMode ?? (state.theme === 'dark'), false);
-    applyPrimaryColor(dirtyPreferences.accentColor || prefs.accentColor || prefs.primaryColor || state.accent, false);
-    if (dirtyPreferences.language || prefs.language) { state.language = dirtyPreferences.language || prefs.language; localStorage.setItem('musicbox_lang', state.language); applyLanguage(); }
-    const remoteFormat = String(dirtyPreferences.autoFormat || prefs.autoFormat || state.downloadFormat).toLowerCase();
-    if (['mp3','mp4'].includes(remoteFormat)) state.downloadFormat=remoteFormat;
-    const qualityKey=state.downloadFormat==='mp3'?'quality_mp3':'quality_mp4';
-    const quality=Number.parseInt(dirtyPreferences[qualityKey] || prefs[qualityKey] || state.downloadQuality,10);
-    const allowed=state.downloadFormat==='mp3'?[128,192,256,320]:[360,480,720,1080];
-    state.downloadQuality=allowed.includes(quality)?quality:(state.downloadFormat==='mp3'?192:720);
-    localStorage.setItem('musicbox_download_format',state.downloadFormat);localStorage.setItem('musicbox_download_quality',state.downloadQuality);
-    if (state.activeView === 'library') await loadLibraryView();
-    showToast("Biblioteca sincronizada con tu cuenta");
-    if (!verificationMode) runAutoDownloads();
-    if (JSON.stringify(incoming) !== JSON.stringify(section) || Object.keys(dirtyPreferences).length) scheduleCloudSave();
-  } catch (err) {
-    cloudBase = null;
-    showToast("No se pudo sincronizar. Tus cambios se conservan en este navegador.",{kind:'error',retry:()=>syncWithFirestore(uid,true)});
-    console.warn("[MusicBox] No se pudo leer la biblioteca", err.code || err.message);
-    if(reportErrors)throw err;
-  }
+  })();
+  cloudSyncInFlight = { uid, promise: run };
+  return run;
 }
 
 async function registerWebDevice(uid) {
@@ -1117,14 +1175,23 @@ async function pushStateToFirestore() {
       const reconciled = MusicBoxCore.merge(local, current, syncedSection);
       await applyCloudSection(reconciled);
       cloudBase = syncedSection;
+      lastCloudSyncAt = Date.now();
       localStorage.setItem('musicbox_cloud_base:' + uid, JSON.stringify(syncedSection));
       localStorage.setItem('musicbox_cloud_local:' + uid, JSON.stringify(reconciled));
       for (const [key, value] of Object.entries(preferences)) if (dirtyPreferences[key] === value) delete dirtyPreferences[key];
       localStorage.setItem('musicbox_pending_prefs:' + uid, JSON.stringify(dirtyPreferences));
       if (JSON.stringify(reconciled) !== JSON.stringify(syncedSection)) cloudSaveAgain = true;
     }
-  } catch (err) { showToast('No se pudieron guardar los cambios en la nube. Tu copia local se conserva.',{kind:'error',retry:pushStateToFirestore}); }
-  finally { cloudSaving = false; if (cloudSaveAgain) { cloudSaveAgain = false; scheduleCloudSave(); } }
+  } catch (err) {
+    showToast('No se pudieron guardar los cambios en la nube. Tu copia local se conserva.',{kind:'error',retry:pushStateToFirestore});
+    clearTimeout(cloudRetryTimer);
+    cloudRetryTimer = setTimeout(() => { if (state.user?.authenticated && navigator.onLine) pushStateToFirestore(); }, 8000);
+  }
+  finally {
+    cloudSaving = false;
+    if (cloudSaveAgain) { cloudSaveAgain = false; scheduleCloudSave(); }
+    else window.__drainPendingCloudSnapshot?.();
+  }
 }
 
 // ==========================================================================

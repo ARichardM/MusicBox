@@ -10,6 +10,13 @@ import unicodedata
 from click_stats import normalize_title
 
 _SEPARATORS = re.compile(r"[\W_]+", re.UNICODE)
+_BRACKET_VIDEO_ID = re.compile(r"\[([A-Za-z0-9_-]{11})\]")
+
+
+def id_from_path(path):
+    """Extrae el ID de YouTube cuando el archivo conserva el sufijo estándar ``[<11 chars>]``."""
+    match = _BRACKET_VIDEO_ID.search(str(path or ""))
+    return match.group(1) if match else ""
 
 
 def loose_title(title):
@@ -82,6 +89,10 @@ def match_local_ids(local_rows, online_tracks, known=None):
     for row in local_rows:
         path = row.get("path", "")
         if not path or path in result:
+            continue
+        bracket_id = id_from_path(path)
+        if bracket_id:
+            result[path] = bracket_id
             continue
         matches = by_title.get(loose_title(row.get("title", ""))) or by_title.get(normalize_title(row.get("title", "")))
         if matches and len(matches) == 1:

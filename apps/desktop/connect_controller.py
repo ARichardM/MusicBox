@@ -269,6 +269,7 @@ class ConnectController(QObject):
 
         self._optimistic: dict = {}
         self._optimistic_until = 0
+        self._optimistic_base_updated_at = 0
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setSingleShot(True)
@@ -416,8 +417,15 @@ class ConnectController(QObject):
                 if best and int(best.get("updatedAt") or 0) > self._local_pinned_at:
                     self._controlled_device_id = str(best.get("id") or "")
 
-            if now_ms > self._optimistic_until:
+            current_remote = self.controlled_device()
+            if now_ms > self._optimistic_until or (
+                current_remote is not None
+                and self._optimistic_until > 0
+                and int(current_remote.get("updatedAt") or 0) > self._optimistic_base_updated_at + 50
+            ):
                 self._optimistic.clear()
+                self._optimistic_until = 0
+                self._optimistic_base_updated_at = 0
             self._sync_ticker()
             self.stateChanged.emit()
 
@@ -724,6 +732,8 @@ class ConnectController(QObject):
     # ── Commands & Transfer ───────────────────────────────────────────────
 
     def _set_optimistic(self, **updates):
+        remote = self.controlled_device()
+        self._optimistic_base_updated_at = int(remote.get("updatedAt") or 0) if remote else 0
         self._optimistic.update(updates)
         self._optimistic_until = self._now_ms() + OPTIMISTIC_TTL_MS
 

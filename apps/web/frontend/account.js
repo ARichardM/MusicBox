@@ -63,43 +63,57 @@ function applyAccountPreferences(prefs={}) {
   if(output)output.value=state.crossfadeSeconds+' s';
   document.dispatchEvent(new Event('musicbox-account-preferences'));
 }
-let cloudAccountWatch=null,cloudAccountUid='',cloudAccountRead=Promise.resolve();
-function stopAccountWatch(){cloudAccountWatch?.();cloudAccountWatch=null;cloudAccountUid='';}
+let cloudAccountWatch=null,cloudAccountUid='',cloudAccountRead=Promise.resolve(),pendingCloudSnapshot=null;
+function stopAccountWatch(){cloudAccountWatch?.();cloudAccountWatch=null;cloudAccountUid='';pendingCloudSnapshot=null;}
+function processCloudAccountSnapshot(uid,snapshot){
+  if(!snapshot||!snapshot.exists||snapshot.metadata?.hasPendingWrites)return;
+  if(cloudSaving){pendingCloudSnapshot={uid,snapshot};return;}
+  cloudAccountRead=cloudAccountRead.then(async()=>{
+    if(state.user?.uid!==uid||!cloudBase)return;
+    if(cloudSaving){pendingCloudSnapshot={uid,snapshot};return;}
+    const root=JSON.parse(snapshot.data().payload||'{}'),remote=root.playlists||{};
+    mergeAccountActivity(root.activity);mergeWebStats(root.clicks);applyAccountPreferences(root.preferences);
+    const base=cloudBase;
+    if(JSON.stringify(base)===JSON.stringify(remote))return;
+    const local=MusicBoxCore.section(await storage.getAllPlaylists(),await storage.getAllFavorites(),base);
+    if(state.user?.uid!==uid)return;
+    const incoming=MusicBoxCore.merge(base,local,remote),changed=JSON.stringify(local)!==JSON.stringify(incoming);
+    if(changed)await applyCloudSection(incoming);
+    if(state.user?.uid!==uid)return;
+    cloudBase=remote;
+    if(typeof lastCloudSyncAt==='number')lastCloudSyncAt=Date.now();
+    localStorage.setItem('musicbox_cloud_base:'+uid,JSON.stringify(remote));
+    localStorage.setItem('musicbox_cloud_local:'+uid,JSON.stringify(incoming));
+    if(changed)window.scheduleSidebarPlaylistsRefresh?.();
+    if(changed&&state.activeView==='library'){
+      const selected=activePlaylist;
+      if(selected&&!selected.kind){
+        const updated=(await libraryData()).playlists.find(row=>row.id===selected.id);
+        if(updated){
+          const prevIds=(selected.tracks||[]).map(t=>t.id).join('\u0001');
+          const nextIds=(updated.tracks||[]).map(t=>t.id).join('\u0001');
+          const sameContent=prevIds===nextIds&&selected.name===updated.name&&(selected.description||'')===(updated.description||'')&&Boolean(selected.autoDownload)===Boolean(updated.autoDownload);
+          if(sameContent){
+            activePlaylist=updated;
+            window.refreshVisiblePlayCounts?.();
+          }else{
+            await loadPlaylistView(updated);
+          }
+        }else await loadLibraryView('playlists');
+      }else await loadLibraryView(libraryFilter);
+    }
+    if(JSON.stringify(incoming)!==JSON.stringify(remote))scheduleCloudSave();
+  }).catch(()=>showToast('No se pudo actualizar la biblioteca. Revisa tu conexión.',{kind:'error',retry:()=>syncWithFirestore(uid,true)}));
+}
+window.__drainPendingCloudSnapshot=()=>{
+  if(!pendingCloudSnapshot||cloudSaving)return;
+  const queued=pendingCloudSnapshot;pendingCloudSnapshot=null;
+  processCloudAccountSnapshot(queued.uid,queued.snapshot);
+};
 function watchCloudAccount(uid){
   if(cloudAccountUid===uid)return;stopAccountWatch();cloudAccountUid=uid;
   cloudAccountWatch=fbDb.collection('users').doc(uid).collection('state').doc('musicbox').onSnapshot(snapshot=>{
-    if(!snapshot.exists||snapshot.metadata?.hasPendingWrites)return;
-    cloudAccountRead=cloudAccountRead.then(async()=>{
-      if(state.user?.uid!==uid||!cloudBase||cloudSaving)return;
-      const root=JSON.parse(snapshot.data().payload||'{}'),remote=root.playlists||{};
-      mergeAccountActivity(root.activity);mergeWebStats(root.clicks);applyAccountPreferences(root.preferences);
-      const base=cloudBase;
-      if(JSON.stringify(base)===JSON.stringify(remote))return;
-      const local=MusicBoxCore.section(await storage.getAllPlaylists(),await storage.getAllFavorites(),base);
-      if(state.user?.uid!==uid)return;
-      const incoming=MusicBoxCore.merge(base,local,remote),changed=JSON.stringify(local)!==JSON.stringify(incoming);
-      if(changed)await applyCloudSection(incoming);
-      if(state.user?.uid!==uid)return;
-      cloudBase=remote;localStorage.setItem('musicbox_cloud_base:'+uid,JSON.stringify(remote));
-      if(changed&&state.activeView==='library'){
-        const selected=activePlaylist;
-        if(selected&&!selected.kind){
-          const updated=(await libraryData()).playlists.find(row=>row.id===selected.id);
-          if(updated){
-            const prevIds=(selected.tracks||[]).map(t=>t.id).join('\u0001');
-            const nextIds=(updated.tracks||[]).map(t=>t.id).join('\u0001');
-            const sameContent=prevIds===nextIds&&selected.name===updated.name&&(selected.description||'')===(updated.description||'')&&Boolean(selected.autoDownload)===Boolean(updated.autoDownload);
-            if(sameContent){
-              activePlaylist=updated;
-              window.refreshVisiblePlayCounts?.();
-            }else{
-              await loadPlaylistView(updated);
-            }
-          }else await loadLibraryView('playlists');
-        }else await loadLibraryView(libraryFilter);
-      }
-      if(JSON.stringify(incoming)!==JSON.stringify(remote))scheduleCloudSave();
-    }).catch(()=>showToast('No se pudo actualizar la biblioteca. Revisa tu conexión.',{kind:'error',retry:()=>syncWithFirestore(uid,true)}));
+    processCloudAccountSnapshot(uid,snapshot);
   },()=>showToast('No se pudo sincronizar. Revisa tu conexión.',{kind:'error',retry:()=>syncWithFirestore(uid,true)}));
 }
 

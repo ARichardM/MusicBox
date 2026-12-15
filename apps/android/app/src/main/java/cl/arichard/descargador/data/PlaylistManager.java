@@ -460,10 +460,17 @@ public class PlaylistManager {
         }
         android.content.SharedPreferences.Editor editor = localIds.edit();
         boolean linked = false;
+        java.util.regex.Pattern bracketId = java.util.regex.Pattern.compile("\\[([A-Za-z0-9_-]{11})\\]");
         for (cl.arichard.descargador.model.Song song : library) {
             String path = song.getPath();
             if (!song.isOnline() && path != null) byPath.put(path, song);
             if (song.isOnline() || path == null || pathToId.containsKey(path)) continue;
+            java.util.regex.Matcher bracket = bracketId.matcher(path);
+            if (bracket.find()) {
+                String id = bracket.group(1);
+                pathToId.put(path, id); editor.putString(path, id); linked = true;
+                continue;
+            }
             Set<String> matches = byTitle.get(ClickStats.normalizeLoose(song.getTitle()));
             if (matches == null) matches = byTitle.get(ClickStats.normalize(song.getTitle()));
             if (matches == null || matches.size() != 1) continue;

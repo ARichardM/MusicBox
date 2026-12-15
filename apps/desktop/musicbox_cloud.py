@@ -115,9 +115,13 @@ class FirebaseDesktopClient:
         return "`" + text.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
     def _refresh_token_if_needed(self, failed_token: str) -> bool:
-        if not self.refresh_token:
+        if not getattr(self, "refresh_token", ""):
             return False
-        with self._token_lock:
+        lock = getattr(self, "_token_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._token_lock = lock
+        with lock:
             if self.id_token and self.id_token != failed_token:
                 return True
             try:
@@ -229,14 +233,22 @@ class FirebaseDesktopClient:
         """Marcas de cierre de sesión remoto: {campo: milisegundos}."""
         if not self.id_token or not self.user:
             return {}
-        request = Request(self._document_url("revocations"), headers={"Authorization": "Bearer " + self.id_token})
-        try:
-            with urlopen(request, timeout=20) as response:
-                document = json.loads(response.read().decode("utf-8"))
-        except HTTPError as exc:
-            if exc.code == 404:
-                return {}
-            raise
+        document = None
+        for attempt in range(2):
+            token = self.id_token
+            request = Request(self._document_url("revocations"), headers={"Authorization": "Bearer " + token})
+            try:
+                with urlopen(request, timeout=20) as response:
+                    document = json.loads(response.read().decode("utf-8"))
+                break
+            except HTTPError as exc:
+                if exc.code == 404:
+                    return {}
+                if exc.code == 401 and attempt == 0 and self._refresh_token_if_needed(token):
+                    continue
+                raise
+        if not isinstance(document, dict):
+            return {}
         marks = {}
         for key, value in (document.get("fields") or {}).items():
             raw = value.get("integerValue", value.get("doubleValue"))
@@ -253,9 +265,17 @@ class FirebaseDesktopClient:
         if not self.id_token or not self.user:
             raise RuntimeError("No hay una sesión activa.")
         field = self.revocation_field(device_id)
-        _post_json(self._document_url("revocations") + "?updateMask.fieldPaths=" + field,
-                   {"fields": {field: {"integerValue": str(int(now_ms))}}},
-                   {"Authorization": "Bearer " + self.id_token}, method="PATCH")
+        for attempt in range(2):
+            token = self.id_token
+            try:
+                _post_json(self._document_url("revocations") + "?updateMask.fieldPaths=" + field,
+                           {"fields": {field: {"integerValue": str(int(now_ms))}}},
+                           {"Authorization": "Bearer " + token}, method="PATCH")
+                break
+            except RuntimeError as exc:
+                if attempt == 0 and "UNAUTHENTICATED" in str(exc).upper() and self._refresh_token_if_needed(token):
+                    continue
+                raise
         def remove_device(state):
             devices = state.get("devices")
             if isinstance(devices, dict):
@@ -266,36 +286,55 @@ class FirebaseDesktopClient:
     def load_state(self):
         if not self.id_token or not self.user:
             return {}
-        request = Request(self._document_url(), headers={"Authorization": "Bearer " + self.id_token})
-        try:
-            with urlopen(request, timeout=20) as response:
-                document = json.loads(response.read().decode("utf-8"))
-            return json.loads(document.get("fields", {}).get("payload", {}).get("stringValue", "{}"))
-        except HTTPError as exc:
-            if exc.code == 404:
-                return {}
-            raise
+        for attempt in range(2):
+            token = self.id_token
+            request = Request(self._document_url(), headers={"Authorization": "Bearer " + token})
+            try:
+                with urlopen(request, timeout=20) as response:
+                    document = json.loads(response.read().decode("utf-8"))
+                return json.loads(document.get("fields", {}).get("payload", {}).get("stringValue", "{}"))
+            except HTTPError as exc:
+                if exc.code == 404:
+                    return {}
+                if exc.code == 401 and attempt == 0 and self._refresh_token_if_needed(token):
+                    continue
+                raise
+        return {}
 
     def save_state(self, state):
         if not self.id_token or not self.user:
             return
-        _post_json(self._document_url() + "?updateMask.fieldPaths=payload", {
-            "fields": {"payload": {"stringValue": json.dumps(state, ensure_ascii=False, separators=(",", ":"))}}
-        }, {"Authorization": "Bearer " + self.id_token}, method="PATCH")
+        for attempt in range(2):
+            token = self.id_token
+            try:
+                _post_json(self._document_url() + "?updateMask.fieldPaths=payload", {
+                    "fields": {"payload": {"stringValue": json.dumps(state, ensure_ascii=False, separators=(",", ":"))}}
+                }, {"Authorization": "Bearer " + token}, method="PATCH")
+                return
+            except RuntimeError as exc:
+                if attempt == 0 and "UNAUTHENTICATED" in str(exc).upper() and self._refresh_token_if_needed(token):
+                    continue
+                raise
 
     def update_state(self, transform, retries=4):
         """Lectura y escritura condicional para no pisar un cambio simultáneo de otro dispositivo."""
         if not self.id_token or not self.user:
             raise RuntimeError("No hay una sesión activa.")
-        for attempt in range(retries):
+        refreshed = False
+        attempt = 0
+        while attempt < retries:
+            token = self.id_token
             try:
-                request = Request(self._document_url(), headers={"Authorization": "Bearer " + self.id_token})
+                request = Request(self._document_url(), headers={"Authorization": "Bearer " + token})
                 try:
                     with urlopen(request, timeout=20) as response:
                         document = json.loads(response.read().decode("utf-8"))
                     remote = json.loads(document.get("fields", {}).get("payload", {}).get("stringValue", "{}"))
                     version = {"currentDocument.updateTime": document["updateTime"]}
                 except HTTPError as exc:
+                    if exc.code == 401 and not refreshed and self._refresh_token_if_needed(token):
+                        refreshed = True
+                        continue
                     if exc.code != 404:
                         raise
                     remote, version = {}, {"currentDocument.exists": "false"}
@@ -306,8 +345,14 @@ class FirebaseDesktopClient:
                            {"Authorization": "Bearer " + self.id_token}, method="PATCH")
                 return state
             except StateConflict:
-                if attempt + 1 == retries:
+                attempt += 1
+                if attempt >= retries:
                     raise
+            except RuntimeError as exc:
+                if not refreshed and "UNAUTHENTICATED" in str(exc).upper() and self._refresh_token_if_needed(token):
+                    refreshed = True
+                    continue
+                raise
 
     def load_connect(self):
         """Lee el documento compacto users/{uid}/state/connect y devuelve {campo: valor}."""

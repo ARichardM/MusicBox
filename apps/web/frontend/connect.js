@@ -228,6 +228,8 @@
     _localPinnedAt: 0,
     _optimistic: {},
     _optimisticUntil: 0,
+    _optimisticBaseUpdatedAt: 0,
+    _cachedIdToken: '',
     _popoverOpen: false,
     _lastRenderedListSig: '',
     _lastRemoteTrackKey: '',
@@ -275,6 +277,36 @@
       });
     },
 
+    _refreshIdToken() {
+      try {
+        if (typeof fbAuth !== 'undefined' && fbAuth?.currentUser?.getIdToken) {
+          fbAuth.currentUser.getIdToken().then(tok => { if (tok) this._cachedIdToken = tok; }).catch(() => {});
+        }
+      } catch {}
+    },
+
+    _pruneExpiredDevices() {
+      if (!this._docRef) return false;
+      const now = this._nowMs();
+      const before = this._devices.length;
+      this._devices = this._devices.filter(d => isDeviceOnline(d, now));
+      let changed = this._devices.length !== before;
+      const myId = this.getDeviceId();
+      if (this._controlledDeviceId && this._controlledDeviceId !== myId && !this.findDevice(this._controlledDeviceId)) {
+        this._controlledDeviceId = '';
+        this._optimistic = {};
+        this._optimisticUntil = 0;
+        this._optimisticBaseUpdatedAt = 0;
+        this._lastRemoteTrackKey = '';
+        changed = true;
+      }
+      if (changed) {
+        this._syncTicker();
+        this.renderUI();
+      }
+      return changed;
+    },
+
     start(uid) {
       if (typeof fbDb === 'undefined' || !fbDb || !uid) return;
       this.bindUI();
@@ -283,19 +315,34 @@
       this._uid = uid;
       this._firstSnapshot = true;
       this._docRef = fbDb.collection('users').doc(uid).collection('state').doc('connect');
+      this._refreshIdToken();
       this._attachSnapshot(uid);
       this.publishLocalState(true, false);
       // Late siempre, aunque la pestaña esté oculta o la música en pausa: si deja de latir, el equipo
       // desaparece de los demás y parece que no está conectado.
-      this._hbTimer = setInterval(() => this.publishLocalState(true, false), HEARTBEAT_INTERVAL_MS);
-      this._onVisible = () => { if (!document.hidden) this.publishLocalState(true, false); };
-      this._onWake = () => { this.publishLocalState(true, false); };
+      this._hbTimer = setInterval(() => {
+        this._pruneExpiredDevices();
+        this._refreshIdToken();
+        this.publishLocalState(true, false);
+      }, HEARTBEAT_INTERVAL_MS);
+      this._onVisible = () => {
+        if (!document.hidden) {
+          this._pruneExpiredDevices();
+          this._refreshIdToken();
+          if (typeof apiUrl === 'function') {
+            fetch(apiUrl('api/health')).then(r => r.json()).then(h => { if (h?.server_time_ms) this.syncServerTime(h.server_time_ms); }).catch(() => {});
+          }
+          this.publishLocalState(true, false);
+        }
+      };
+      this._onWake = () => { this._pruneExpiredDevices(); this._refreshIdToken(); this.publishLocalState(true, false); };
       this._onHide = (event) => { if (!event || !event.persisted) this._publishOffline(); };
       document.addEventListener('visibilitychange', this._onVisible);
       window.addEventListener('focus', this._onWake);
       window.addEventListener('online', this._onWake);
       window.addEventListener('pageshow', this._onWake);
       window.addEventListener('pagehide', this._onHide);
+      window.addEventListener('beforeunload', this._onHide);
     },
 
     stop(markOffline = true) {
@@ -307,7 +354,10 @@
         window.removeEventListener('online', this._onWake);
         window.removeEventListener('pageshow', this._onWake);
       }
-      if (this._onHide) window.removeEventListener('pagehide', this._onHide);
+      if (this._onHide) {
+        window.removeEventListener('pagehide', this._onHide);
+        window.removeEventListener('beforeunload', this._onHide);
+      }
       this._onVisible = null;
       this._onWake = null;
       this._onHide = null;
@@ -372,6 +422,8 @@
     },
 
     _setOptimistic(values) {
+      const remote = this.getControlledDevice();
+      this._optimisticBaseUpdatedAt = Number(remote?.updatedAt || 0);
       Object.assign(this._optimistic, values);
       this._optimisticUntil = this._nowMs() + OPTIMISTIC_TTL_MS;
     },
@@ -410,7 +462,12 @@
         }
       }
 
-      if (now > this._optimisticUntil) this._optimistic = {};
+      const currentRemote = this.getControlledDevice();
+      if (now > this._optimisticUntil || (currentRemote && this._optimisticUntil > 0 && Number(currentRemote.updatedAt || 0) > this._optimisticBaseUpdatedAt + 50)) {
+        this._optimistic = {};
+        this._optimisticUntil = 0;
+        this._optimisticBaseUpdatedAt = 0;
+      }
       this._syncTicker();
       this.renderUI();
     },
@@ -515,6 +572,7 @@
       const myId = this.getDeviceId();
       if (!this._docRef || !myId) return;
       const now = this._nowMs();
+      const fieldKey = 'dev_' + safeKey(myId);
       const payload = {
         id: myId,
         name: this._deviceName,
@@ -525,7 +583,21 @@
         updatedAt: now,
         heartbeatAt: 0,
       };
-      this._docRef.set({ ['dev_' + safeKey(myId)]: JSON.stringify(payload) }, { merge: true }).catch(() => {});
+      const serialized = JSON.stringify(payload);
+      this._docRef.set({ [fieldKey]: serialized }, { merge: true }).catch(() => {});
+      // keepalive REST PATCH survives tab close when WebChannel is aborted by the browser.
+      try {
+        const projectId = window.MUSICBOX_FIREBASE_CONFIG?.projectId;
+        if (projectId && this._uid && this._cachedIdToken && typeof fetch === 'function') {
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(this._uid)}/state/connect?updateMask.fieldPaths=${encodeURIComponent('`' + fieldKey + '`')}`;
+          fetch(url, {
+            method: 'PATCH',
+            keepalive: true,
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + this._cachedIdToken },
+            body: JSON.stringify({ fields: { [fieldKey]: { stringValue: serialized } } })
+          }).catch(() => {});
+        }
+      } catch {}
     },
 
     sendCommand(targetId, action, opts = {}) {

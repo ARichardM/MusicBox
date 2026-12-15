@@ -97,6 +97,7 @@ public final class CloudSyncManager {
             String stored = owner.getString("playlists_base", "");
             if (!stored.isEmpty()) playlistBase = new JSONObject(stored);
         } catch (Exception ignored) { playlistBase = null; }
+        needsUpload = owner.getBoolean("needs_upload", false);
         owner.edit().putString("owner_uid", user.getUid()).apply();
         document = FirebaseFirestore.getInstance().collection("users").document(user.getUid())
                 .collection("state").document("musicbox");
@@ -117,15 +118,23 @@ public final class CloudSyncManager {
         if (current != null) current.onForegroundChanged(foreground);
     }
 
+    private void setNeedsUpload(boolean dirty) {
+        needsUpload = dirty;
+        context.getSharedPreferences("musicbox_cloud", Context.MODE_PRIVATE)
+                .edit().putBoolean("needs_upload", dirty).apply();
+    }
+
     private void onForegroundChanged(boolean foreground) {
         handler.post(() -> {
             if (document == null) return;
             if (foreground) {
                 attachListeners();
                 SharedPreferences owner = context.getSharedPreferences("musicbox_cloud", Context.MODE_PRIVATE);
-                if (needsUpload || pendingPreferences(owner).length() > 0) scheduleUpload();
+                boolean localDiverged = playlistBase != null && !PlaylistSync.same(playlists.exportJson(), playlistBase);
+                if (needsUpload || localDiverged || pendingPreferences(owner).length() > 0) scheduleUpload();
             } else {
                 handler.removeCallbacks(pendingUpload);
+                if (needsUpload && stateLoaded && !uploading) uploadNow();
                 detachListeners();
             }
         });
@@ -148,7 +157,8 @@ public final class CloudSyncManager {
             String payload = snapshot.getString("payload");
             if (payload == null || payload.isEmpty()) return;
             boolean pendingWrites = snapshot.getMetadata().hasPendingWrites();
-            stateExecutor.execute(() -> applySnapshot(watched, owner, payload, pendingWrites));
+            boolean fromCache = snapshot.getMetadata().isFromCache();
+            stateExecutor.execute(() -> applySnapshot(watched, owner, payload, pendingWrites, fromCache));
         });
     }
 
@@ -158,7 +168,7 @@ public final class CloudSyncManager {
     }
 
     /** JSON parsing and merging can be large; never make a Firestore callback block animation frames. */
-    private void applySnapshot(DocumentReference watched, SharedPreferences owner, String payload, boolean pendingWrites) {
+    private void applySnapshot(DocumentReference watched, SharedPreferences owner, String payload, boolean pendingWrites, boolean fromCache) {
         if (document != watched) return;
         try {
             JSONObject root = new JSONObject(payload);
@@ -169,10 +179,10 @@ public final class CloudSyncManager {
                     JSONObject local = playlists.exportJson();
                     JSONObject merged = PlaylistSync.merge(playlistBase == null ? local : playlistBase, local, incoming);
                     if (!PlaylistSync.same(local, merged)) playlists.importJson(merged);
-                    needsUpload |= !PlaylistSync.same(merged, incoming);
+                    if (!PlaylistSync.same(merged, incoming)) setNeedsUpload(true);
                 }
-                // Una escritura pendiente todavía puede fallar: la base persistida solo avanza tras confirmación.
-                if (!pendingWrites) {
+                // Una escritura pendiente o una copia de caché offline todavía no están confirmadas por el servidor.
+                if (!pendingWrites && !fromCache) {
                     playlistBase = new JSONObject(incoming.toString());
                     owner.edit().putString("playlists_base", playlistBase.toString()).apply();
                 }
@@ -293,7 +303,7 @@ public final class CloudSyncManager {
 
     public void scheduleUpload() {
         if (applying || document == null) return;
-        needsUpload = true;
+        setNeedsUpload(true);
         if (!appForeground) return;
         handler.removeCallbacks(pendingUpload);
         handler.postDelayed(pendingUpload, 650);
@@ -346,24 +356,31 @@ public final class CloudSyncManager {
                     PlaylistSync.appendAudit(root, previous, merged, deviceId, System.currentTimeMillis());
                     Map<String, Object> update = new HashMap<>(); update.put("payload", root.toString());
                     transaction.set(target, update, SetOptions.merge());
-                    return true;
+                    return merged.toString();
                 } catch (Exception failure) {
                     throw new FirebaseFirestoreException("No se pudo sincronizar sin perder cambios",
                             FirebaseFirestoreException.Code.ABORTED, failure);
                 }
-            }).addOnSuccessListener(ignored -> {
+            }).addOnSuccessListener(syncedPlaylists -> {
                 uploading = false;
                 if (document == target) {
+                    try {
+                        if (syncedPlaylists != null && !syncedPlaylists.isEmpty()) {
+                            playlistBase = new JSONObject(syncedPlaylists);
+                            owner.edit().putString("playlists_base", syncedPlaylists).apply();
+                        }
+                    } catch (Exception ignored) {}
                     acknowledge(owner, changes);
                     if (needsUpload || pendingPreferences(owner).length() > 0) scheduleUpload();
+                    else setNeedsUpload(false);
                 }
             }).addOnFailureListener(error -> {
-                uploading = false; needsUpload = true;
+                uploading = false; setNeedsUpload(true);
                 if (document == target && appForeground) handler.postDelayed(pendingUpload, 5000);
                 android.util.Log.w("MusicBoxSync", "Se conservan los cambios locales para reintentar", error);
             });
         } catch (Exception error) {
-            uploading = false; needsUpload = true;
+            uploading = false; setNeedsUpload(true);
             android.util.Log.w("MusicBoxSync", "No se pudo preparar la sincronización", error);
         }
     }

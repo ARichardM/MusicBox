@@ -997,6 +997,9 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         if (!song.isOnline()) menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Eliminar del dispositivo")).setIcon(R.drawable.ic_delete).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.util.SongActions.delete(this, song, deletePrompt, this::finish); return true;
         });
+        menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Canciones similares")).setIcon(R.drawable.ic_music_note).setOnMenuItemClickListener(item -> {
+            cl.arichard.descargador.util.RelatedSongsSheet.show(this, song); return true;
+        });
         menu.getMenu().add(cl.arichard.descargador.util.Tr.t("Ver alternativas")).setIcon(R.drawable.ic_search).setOnMenuItemClickListener(item -> {
             cl.arichard.descargador.util.SongAlternativesSheet.show(this, song, () -> updateSongInfo(PlayerManager.getInstance().getCurrentSong())); return true;
         });

@@ -1,15 +1,20 @@
 package cl.arichard.descargador.util;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
+import android.graphics.drawable.Drawable;
+import android.view.MenuItem;
 import android.view.View;
-import android.widget.PopupMenu;
 import android.widget.Toast;
+import androidx.appcompat.widget.PopupMenu;
+import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import cl.arichard.descargador.NowPlayingActivity;
+import cl.arichard.descargador.R;
 import cl.arichard.descargador.data.DeviceConnectManager;
 import cl.arichard.descargador.data.PlaylistManager;
 import cl.arichard.descargador.model.SearchResult;
@@ -45,24 +50,49 @@ public final class OnlineTrackMenu {
                 .putExtra(NowPlayingActivity.EXTRA_THUMBNAIL, chosen.getThumbnailUrl()));
     }
 
+    /** Añade una opción al {@link PopupMenu} con el mismo estilo e ícono que el menú de Mi música. */
+    public static MenuItem addAction(Context context, PopupMenu menu, String title, int iconRes) {
+        menu.setForceShowIcon(true);
+        MenuItem item = menu.getMenu().add(title);
+        Drawable drawable = ContextCompat.getDrawable(context, iconRes);
+        if (drawable != null) {
+            drawable = drawable.mutate();
+            drawable.setTint(AccentColors.getColor(context, R.color.text_secondary));
+            item.setIcon(drawable);
+        }
+        return item;
+    }
+
     /** Menú "+": agregar a una playlist, reproducir a continuación o agregar a la cola. */
     public static void show(Activity activity, SearchResult result, View anchor) {
         PopupMenu menu = new PopupMenu(activity, anchor);
-        menu.getMenu().add(Tr.t("Agregar a playlist")).setOnMenuItemClickListener(item -> { addToPlaylist(activity, result); return true; });
         Song song = songOf(result);
-        menu.getMenu().add(Tr.t("Reproducir a continuación")).setOnMenuItemClickListener(item -> {
+        addAction(activity, menu, Tr.t("Reproducir a continuación"), R.drawable.ic_skip_next).setOnMenuItemClickListener(item -> {
             DeviceConnectManager.getInstance(activity).enqueueSong(song, true);
             Toast.makeText(activity, Tr.t("Agregada a continuación"), Toast.LENGTH_SHORT).show();
             return true;
         });
-        menu.getMenu().add(Tr.t("Agregar a la cola")).setOnMenuItemClickListener(item -> {
+        addAction(activity, menu, Tr.t("Agregar a la cola"), R.drawable.ic_queue).setOnMenuItemClickListener(item -> {
             DeviceConnectManager.getInstance(activity).enqueueSong(song, false);
             Toast.makeText(activity, Tr.t("Agregada a la cola"), Toast.LENGTH_SHORT).show();
             return true;
         });
-        menu.getMenu().add(Tr.t("Canciones similares")).setOnMenuItemClickListener(item -> { RelatedSongsSheet.show(activity, song); return true; });
-        menu.getMenu().add(Tr.t("Ver alternativas")).setOnMenuItemClickListener(item -> { SongAlternativesSheet.show(activity, song); return true; });
-        menu.getMenu().add(Tr.t("Información de la canción")).setOnMenuItemClickListener(item -> { SongInfo.show(activity, song); return true; });
+        addAction(activity, menu, Tr.t("Agregar a playlist"), R.drawable.ic_playlist).setOnMenuItemClickListener(item -> {
+            addToPlaylist(activity, result);
+            return true;
+        });
+        addAction(activity, menu, Tr.t("Canciones similares"), R.drawable.ic_music_note).setOnMenuItemClickListener(item -> {
+            RelatedSongsSheet.show(activity, song);
+            return true;
+        });
+        addAction(activity, menu, Tr.t("Ver alternativas"), R.drawable.ic_sparkle).setOnMenuItemClickListener(item -> {
+            SongAlternativesSheet.show(activity, song);
+            return true;
+        });
+        addAction(activity, menu, Tr.t("Información de la canción"), R.drawable.ic_info).setOnMenuItemClickListener(item -> {
+            SongInfo.show(activity, song);
+            return true;
+        });
         menu.show();
     }
 

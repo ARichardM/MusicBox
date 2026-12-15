@@ -192,6 +192,7 @@ class MusicBoxBridge(QObject):
     _authResult = Signal(object, str)
     _linkResult = Signal(object, str)
     _remotePlaylists = Signal(object)
+    _cloudSaveFailed = Signal(str)
     _libraryScanReady = Signal(object)
     _devicesPolled = Signal(object, bool)
     _deviceRevoked = Signal(str, bool)
@@ -474,11 +475,18 @@ class MusicBoxBridge(QObject):
         self._link_countdown.setInterval(1000)
         self._link_countdown.timeout.connect(self._tick_link_countdown)
         self._remotePlaylists.connect(self._apply_remote_playlists)
+        self._cloudSaveFailed.connect(self._on_cloud_save_failed)
         self._libraryScanReady.connect(self._apply_library_scan)
         self._sync_base = {}
         self._sync_base_section = {}
+        self._cloud_confirmed_base = {}
+        self._cloud_dirty = False
         self._cloud_sync_generation = 0
         self._cloud_sync_lock = threading.Lock()
+        self._cloud_retry_timer = QTimer(self)
+        self._cloud_retry_timer.setSingleShot(True)
+        self._cloud_retry_timer.setInterval(8000)
+        self._cloud_retry_timer.timeout.connect(self._retry_cloud_save)
         self._devicesPolled.connect(self._apply_polled_devices)
         self._deviceRevoked.connect(self._device_revoked)
         self._device_timer = QTimer(self)
@@ -2754,6 +2762,14 @@ class MusicBoxBridge(QObject):
         """Une cada canción con su ID de YouTube: sin repetidos aunque exista el archivo y la entrada online."""
         rows = self._library_all
         self._path_ids = identity.match_local_ids(rows, self._online_tracks, known=self._linked_ids)
+        rows_by_path = {row.get("path", ""): row for row in rows if row.get("path")}
+        for entries in self._playlists.values():
+            for entry in entries:
+                vid = self._path_ids.get(entry) or identity.id_from_path(entry)
+                if vid and identity.entry_for(vid) not in self._online_tracks:
+                    row = rows_by_path.get(entry)
+                    if row:
+                        self._remember_online(dict(row, id=vid))
         unified, changed = identity.canonicalize(self._playlists, self._path_ids, self._online_tracks)
         if changed:
             self._entry_added_at = {
@@ -3615,6 +3631,8 @@ class MusicBoxBridge(QObject):
             self._cloud_snapshot = dict(state)
             self._sync_base = {"remote": self._section_hash(state.get("playlists")), "local": None}
             self._sync_base_section = deepcopy(state.get("playlists") or {})
+            self._cloud_confirmed_base = deepcopy(self._sync_base_section)
+            self._cloud_dirty = False
             if self._settings.value("lastFirebaseUid", "", str) == uid:
                 try:
                     saved_base = json.loads(self._settings.value("playlistSyncBase/" + uid, "null", str) or "null")
@@ -3736,6 +3754,9 @@ class MusicBoxBridge(QObject):
             self._save_clicks()
         if isinstance(state.get("playlists"), dict) and state["playlists"] != self._sync_base_section:
             self._apply_remote_playlists({"syncedPlaylists": state["playlists"], "uid": self._user["uid"]})
+        elif self._cloud_dirty or (isinstance(self._sync_base_section, dict) and self._sync_base_section
+                                   and self._cloud_state().get("playlists") != self._sync_base_section):
+            self._schedule_cloud_save()
         devices = state.get("devices")
         if isinstance(devices, dict) and devices:
             current = (self._cloud_snapshot.get("devices") or {}).get(self._device_id)
@@ -3794,21 +3815,36 @@ class MusicBoxBridge(QObject):
     def _section_hash(section):
         return hashlib.sha1(json.dumps(section, sort_keys=True, ensure_ascii=False, default=list).encode("utf-8")).hexdigest()
 
+    def _retry_cloud_save(self):
+        if self._user and self._cloud_dirty:
+            self._schedule_cloud_save()
+
+    @Slot(str)
+    def _on_cloud_save_failed(self, uid):
+        if not self._user or self._user.get("uid") != uid:
+            return
+        self._cloud_dirty = True
+        if not self._cloud_retry_timer.isActive():
+            self._cloud_retry_timer.start()
+
     def _schedule_cloud_save(self):
         if not self._user:
             return
+        self._cloud_dirty = True
+        self._cloud_retry_timer.stop()
         self._cloud_sync_generation += 1
         generation = self._cloud_sync_generation
         uid = self._user.get("uid")
         state = deepcopy(self._cloud_state())
         changed_prefs = self._pending_prefs()
         local_prefs = self._all_preferences()
-        baseline = deepcopy(self._sync_base_section)
+        fallback_baseline = deepcopy(self._sync_base_section)
 
         def worker():
             with self._cloud_sync_lock:
                 if generation != self._cloud_sync_generation or self._user.get("uid") != uid:
                     return
+                baseline = deepcopy(self._cloud_confirmed_base) if self._cloud_confirmed_base else fallback_baseline
                 try:
                     def update(remote):
                         if self._user.get("uid") != uid:
@@ -3836,12 +3872,13 @@ class MusicBoxBridge(QObject):
                         return merged
 
                     synced = self._cloud.update_state(update)
+                    self._cloud_confirmed_base = deepcopy(synced.get("playlists") or {})
                     self._remotePlaylists.emit({"syncedPlaylists": synced["playlists"],
                                                "localSnapshot": state["playlists"], "uid": uid, "sentPrefs": changed_prefs,
                                                "activity": synced.get("activity", {})})
                 except Exception:
-                    # Se conserva la copia local. La siguiente interacción vuelve a intentar sincronizar.
-                    pass
+                    # Se conserva la copia local y se reintenta automáticamente tras unos segundos.
+                    self._cloudSaveFailed.emit(uid or "")
         threading.Thread(target=worker, daemon=True).start()
 
     @Slot(object)
@@ -3861,6 +3898,7 @@ class MusicBoxBridge(QObject):
         current = self._cloud_state().get("playlists", {})
         baseline = data.get("localSnapshot", self._sync_base_section)
         self._sync_base_section = deepcopy(incoming)
+        self._cloud_confirmed_base = deepcopy(incoming)
         if self._user.get("uid"):
             self._settings.setValue("playlistSyncBase/" + self._user["uid"], json.dumps(incoming))
         prev_cloud_view = (
@@ -3908,6 +3946,8 @@ class MusicBoxBridge(QObject):
             self._reconcile_auto_downloads()
         if data != incoming:
             self._schedule_cloud_save()
+        else:
+            self._cloud_dirty = False
 
     @Property(str, notify=accentColorChanged)
     def accentColor(self):

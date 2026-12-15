@@ -40,6 +40,36 @@ class CloudConcurrencyTests(unittest.TestCase):
             with self.assertRaises(StateConflict):
                 self.client().update_state(lambda remote: remote, retries=2)
 
+    def test_load_state_refreshes_expired_token_on_401(self):
+        from urllib.error import HTTPError
+        client = self.client()
+        client.refresh_token = "fake-refresh"
+        err401 = HTTPError("https://firestore.googleapis.com", 401, "Unauthorized", {}, None)
+        def fake_restore():
+            client.id_token = "fresh-token"
+            return {"uid": "test-user"}
+        with patch.object(client, "restore", side_effect=fake_restore) as restore_mock, \
+                patch("musicbox_cloud.urlopen", side_effect=[err401, self.response("v1", ["a", "b"])]):
+            state = client.load_state()
+        self.assertEqual(state["songs"], ["a", "b"])
+        restore_mock.assert_called_once()
+
+    def test_update_state_refreshes_expired_token_on_401(self):
+        from urllib.error import HTTPError
+        client = self.client()
+        client.refresh_token = "fake-refresh"
+        err401 = HTTPError("https://firestore.googleapis.com", 401, "Unauthorized", {}, None)
+        def fake_restore():
+            client.id_token = "fresh-token"
+            return {"uid": "test-user"}
+        with patch.object(client, "restore", side_effect=fake_restore) as restore_mock, \
+                patch("musicbox_cloud.urlopen", side_effect=[err401, self.response("v1", ["a"])]), \
+                patch("musicbox_cloud._post_json") as write:
+            result = client.update_state(lambda remote: {"songs": [*remote["songs"], "b"]})
+        self.assertEqual(result["songs"], ["a", "b"])
+        restore_mock.assert_called_once()
+        self.assertEqual(write.call_args.args[2]["Authorization"], "Bearer fresh-token")
+
 
 if __name__ == "__main__":
     unittest.main()
