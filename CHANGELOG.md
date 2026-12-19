@@ -1,5 +1,14 @@
 # Historial de versiones
 
+## 2.5.2 — 18 de diciembre de 2026
+
+### Android
+
+- **Reproducción en segundo plano estable como YouTube Music/Spotify:** `MusicService` permanece en primer plano también en pausa actualizando la notificación y `MediaSessionCompat` en sitio (sin `stopForeground(STOP_FOREGROUND_DETACH)` ni `ForegroundServiceStartNotAllowedException`), conserva la música al cerrar la app desde Recientes mientras suena (`stopWithTask="false"`), carga la portada de canciones online de forma asíncrona en la notificación, sincroniza la barra de progreso tras `seekTo` y limpia `hasAudioFocus` al recibir `AUDIOFOCUS_LOSS`.
+- **Streaming online blindado con 6 niveles de respaldo:** se incorpora un segundo cliente rápido InnerTube (`ANDROID_VR` 1.65.10) junto a `VISIONOS` con cooldown independiente por cliente, envío explícito de `User-Agent` y fallo rápido ante HTTP `403/404/410` en ExoPlayer, y rotación estricta de clientes `yt-dlp` con verificación `probeStream` en recuperación.
+- **Deslizamiento hacia abajo del reproductor sin rebotes:** se corrige `PlayerDismissLayout` y `NowPlayingActivity` eliminando el envenenamiento de `VelocityTracker` en `ACTION_UP`, siguiendo el dedo activo (`activePointerId`) para tolerar roces en bordes curvos, ajustando umbrales para flicks/diagonales y trasladando el `CoordinatorLayout` completo de forma opaca.
+- Versión de aplicación `2.5.2` (`versionCode 40`).
+
 ## 2.5.1 — 15 de diciembre de 2026
 
 ### Android, Windows y Web

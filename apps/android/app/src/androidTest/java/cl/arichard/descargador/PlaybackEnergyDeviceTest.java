@@ -81,7 +81,8 @@ public class PlaybackEnergyDeviceTest {
                 player.pause();
                 ticks.set(0);
             });
-            waitForCondition("MusicService detaches foreground on pause", () -> !MusicService.isInForeground(), 4000);
+            waitForCondition("MusicService remains in foreground while paused to preserve media controls",
+                    MusicService::isInForeground, 4000);
             SystemClock.sleep(3500);
             int paused = ticks.get();
             Bundle sample = new Bundle();
@@ -92,7 +93,7 @@ public class PlaybackEnergyDeviceTest {
             instrumentation.sendStatus(0, sample);
             instrumentation.runOnMainSync(player::play);
             waitForTicks(ticks, paused + 2);
-            waitForCondition("MusicService re-enters foreground on resume", MusicService::isInForeground, 4000);
+            waitForCondition("MusicService stays in foreground on resume", MusicService::isInForeground, 4000);
             assertEquals("Progress callbacks while paused", 0, paused);
         } finally {
             instrumentation.runOnMainSync(() -> {

@@ -22,9 +22,11 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import java.io.File;
 import java.util.HashMap;
 import java.util.List;
@@ -71,12 +73,15 @@ final class ExoPlaybackEngine implements PlaybackEngine {
         boolean isHttp = source.startsWith("http://") || source.startsWith("https://");
         boolean isHls = headers != null && headers.containsKey("X-MusicBox-HLS");
 
+        String userAgent = null;
         Map<String, String> httpHeaders = new HashMap<>();
         if (headers != null) {
             for (Map.Entry<String, String> entry : headers.entrySet()) {
                 String key = entry.getKey();
                 if ("X-MusicBox-HLS".equals(key) || "X-MusicBox-Length".equals(key)) continue;
-                if (entry.getValue() != null) httpHeaders.put(key, entry.getValue());
+                if (entry.getValue() == null) continue;
+                if ("User-Agent".equalsIgnoreCase(key)) userAgent = entry.getValue();
+                else httpHeaders.put(key, entry.getValue());
             }
         }
 
@@ -84,8 +89,20 @@ final class ExoPlaybackEngine implements PlaybackEngine {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(12_000)
                 .setReadTimeoutMs(15_000);
+        if (userAgent != null && !userAgent.isEmpty()) httpFactory.setUserAgent(userAgent);
         if (!httpHeaders.isEmpty()) httpFactory.setDefaultRequestProperties(httpHeaders);
         DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(context, httpFactory);
+        // Ante 403/404/410 (enlace de YouTube rechazado o expirado) no conviene esperar 3.5 s
+        // reintentando el mismo URL: fallar rápido permite a PlayerManager resolver un enlace nuevo.
+        DefaultLoadErrorHandlingPolicy loadErrorPolicy = new DefaultLoadErrorHandlingPolicy() {
+            @Override public long getRetryDelayMsFor(LoadErrorInfo loadErrorInfo) {
+                if (loadErrorInfo.exception instanceof HttpDataSource.InvalidResponseCodeException) {
+                    int code = ((HttpDataSource.InvalidResponseCodeException) loadErrorInfo.exception).responseCode;
+                    if (code == 403 || code == 404 || code == 410) return C.TIME_UNSET;
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo);
+            }
+        };
 
         // En modo solo audio se arranca en ~1 s pero se almacena un búfer amplio en ráfaga para que
         // la radio Wi-Fi/móvil pueda volver a dormir entre cargas.
@@ -103,7 +120,8 @@ final class ExoPlaybackEngine implements PlaybackEngine {
                 .build();
 
         ExoPlayer exo = new ExoPlayer.Builder(context)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(loadErrorPolicy))
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttributes, false)
                 .setWakeMode(isHttp ? C.WAKE_MODE_NETWORK : C.WAKE_MODE_LOCAL)

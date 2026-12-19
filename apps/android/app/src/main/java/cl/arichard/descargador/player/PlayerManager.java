@@ -78,7 +78,9 @@ public class PlayerManager {
     public boolean isUsingExoPlayer() { return activePlayer instanceof ExoPlaybackEngine; }
     public boolean isSleepingForOffload() { return prepared && activePlayer != null && activePlayer.isSleepingForOffload(); }
     public AudioDeviceInfo getRoutedAudioDevice() { return prepared && activePlayer != null ? activePlayer.getRoutedDevice() : null; }
-    public boolean shouldKeepServiceForeground() { return isPlaying() || (playWhenReady && (loading || advanceWhenReady)); }
+    public boolean shouldKeepServiceForeground() {
+        return isPlaying() || playWhenReady || resumeOnFocusGain || audioRouteChangePending;
+    }
 
     public int getCrossfadeSeconds() {
         return context == null ? 0 : Math.max(0, Math.min(12, context.getSharedPreferences("player", 0).getInt("crossfade_seconds", 0)));
@@ -247,6 +249,41 @@ public class PlayerManager {
     private static final int MAX_RECOVERY_ATTEMPTS = 4;
     /** Tras recuperarse, esta cantidad de audio sin fallos devuelve el contador de reintentos a cero. */
     private static final int RECOVERY_RESET_MS = 15000;
+    /** Cooldown individual por cliente fast-innertube (VISIONOS, ANDROID_VR) si ExoPlayer rechaza su enlace (p. ej. 403). */
+    private static final long FAST_AUDIO_COOLDOWN_MS = 5 * 60 * 1000L;
+    private static final String[] FAST_CLIENTS = {
+            cl.arichard.descargador.util.YoutubeApi.FAST_CLIENT_VISIONOS,
+            cl.arichard.descargador.util.YoutubeApi.FAST_CLIENT_ANDROID_VR
+    };
+    private static volatile String preferredFastClient = cl.arichard.descargador.util.YoutubeApi.FAST_CLIENT_VISIONOS;
+    private final Map<String, Long> fastClientCooldowns = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<String> failedClientsForTrack = Collections.synchronizedSet(new HashSet<>());
+    private boolean currentStreamFromFastInnertube;
+    private String currentStreamClient = "";
+
+    private boolean isFastClientAvailable(String clientId) {
+        if (clientId == null || clientId.isEmpty()) return false;
+        Long until = fastClientCooldowns.get(clientId);
+        return until == null || android.os.SystemClock.elapsedRealtime() >= until;
+    }
+
+    private void putFastClientInCooldown(String clientId) {
+        if (clientId == null || clientId.isEmpty()) return;
+        fastClientCooldowns.put(clientId, android.os.SystemClock.elapsedRealtime() + FAST_AUDIO_COOLDOWN_MS);
+        for (String candidate : FAST_CLIENTS) {
+            if (!candidate.equals(clientId) && isFastClientAvailable(candidate)) {
+                preferredFastClient = candidate;
+                break;
+            }
+        }
+    }
+
+    private boolean hasAnyFastClientAvailable(Set<String> excluded) {
+        for (String clientId : FAST_CLIENTS) {
+            if ((excluded == null || !excluded.contains(clientId)) && isFastClientAvailable(clientId)) return true;
+        }
+        return false;
+    }
 
     /** Reserved key that carries the stream length next to the headers; it is never sent over HTTP. */
     private static final String LENGTH_KEY = "X-MusicBox-Length";
@@ -255,10 +292,14 @@ public class PlayerManager {
         final String url;
         final Map<String, String> headers;
         final long createdAt;
-        CachedStream(String url, Map<String, String> headers) {
+        final boolean fastInnertube;
+        final String sourceClient;
+        CachedStream(String url, Map<String, String> headers, boolean fastInnertube, String sourceClient) {
             this.url = url;
             this.headers = new HashMap<>(headers);
             this.createdAt = System.currentTimeMillis();
+            this.fastInnertube = fastInnertube;
+            this.sourceClient = sourceClient == null ? "" : sourceClient;
         }
         boolean isFresh() { return System.currentTimeMillis() - createdAt < STREAM_CACHE_MS; }
     }
@@ -279,8 +320,10 @@ public class PlayerManager {
             sampleListening();
             if (isPlaying() && maybeCrossfade()) return;
             int position = getCurrentPosition();
-            if (playbackRecoveryAttempts > 0 && position - recoveryStartPosition > RECOVERY_RESET_MS)
+            if (playbackRecoveryAttempts > 0 && position - recoveryStartPosition > RECOVERY_RESET_MS) {
                 playbackRecoveryAttempts = 0;
+                failedClientsForTrack.clear();
+            }
             if (!listeners.isEmpty()) {
                 int second = position / 1000;
                 if (second % 15 == 0 && second != lastSavedSecond) { savePosition(); lastSavedSecond = second; }
@@ -605,6 +648,7 @@ public class PlayerManager {
         currentIndex = indexOf(song);
         if (currentIndex < 0) { queue.add(0, song); originalQueue.add(0, song); currentIndex = 0; }
         else queue.set(currentIndex, song);
+        playWhenReady = true;
         startCurrent();
         notifyQueue();
     }
@@ -639,6 +683,7 @@ public class PlayerManager {
         if (!currentSong.getPath().equals(recoveryPath)) {
             recoveryPath = currentSong.getPath();
             playbackRecoveryAttempts = 0;
+            failedClientsForTrack.clear();
         }
         lastSavedSecond = -1;
         String id = playbackVideoId();
@@ -665,6 +710,8 @@ public class PlayerManager {
     private void startLocal(String path) {
         if (currentSong == null) return;
         releasePlayer();
+        currentStreamFromFastInnertube = false;
+        currentStreamClient = "";
         playWhenReady = true;
         notifyTrack();
         try { prepareSource(path, Collections.emptyMap()); }
@@ -835,18 +882,24 @@ public class PlayerManager {
         currentOnlineVideoId = sourceVideoId;
         currentOnlineUrl = "https://www.youtube.com/watch?v=" + currentOnlineVideoId;
         notifyTrack();
-        notifyState();
         loading(true);
+        notifyState();
         advanceWhenReady = false;
         if (currentIndex >= queue.size() - 1) fetchAutoplay();
         final String videoId = currentOnlineVideoId;
         final boolean wantVideo = videoMode;
+        final boolean isRecovery = playbackRecoveryAttempts > 0;
+        final Set<String> excludedClients;
+        synchronized (failedClientsForTrack) { excludedClients = new HashSet<>(failedClientsForTrack); }
+        final boolean allowFast = !wantVideo && hasAnyFastClientAvailable(excludedClients);
         // En modo video una pista de audio de YouTube Music (portada fija) se reemplaza por su videoclip, si lo tiene.
         final String knownSource = wantVideo ? VIDEO_COUNTERPARTS.get(videoId) : videoId;
-        if (knownSource != null && !knownSource.isEmpty()) {
+        if (knownSource != null && !knownSource.isEmpty() && !isRecovery) {
             CachedStream cached;
             synchronized (STREAM_CACHE) { cached = STREAM_CACHE.get(streamKey(knownSource, wantVideo)); }
-            if (cached != null && cached.isFresh()) {
+            if (cached != null && cached.isFresh() && isCachedStreamAllowed(cached, excludedClients)) {
+                currentStreamFromFastInnertube = cached.fastInnertube;
+                currentStreamClient = cached.sourceClient;
                 try { prepareSource(cached.url, cached.headers); } catch (Exception e) { fail(e); }
                 return;
             }
@@ -857,11 +910,14 @@ public class PlayerManager {
                 if (source == null) throw new IllegalStateException("No hay videoclip para esta pista");
                 final String key = streamKey(source, wantVideo);
                 final String target = "https://www.youtube.com/watch?v=" + source;
-                CachedStream resolved = awaitPrefetch(key);
-                if (resolved == null) resolved = resolveToCache(key, target, wantVideo);
+                CachedStream resolved = isRecovery ? null : awaitPrefetch(key);
+                if (resolved != null && !isCachedStreamAllowed(resolved, excludedClients)) resolved = null;
+                if (resolved == null) resolved = resolveToCache(key, target, wantVideo, allowFast, excludedClients, isRecovery);
                 final CachedStream ready = resolved;
                 handler.post(() -> {
                     if (generation != requestGeneration) return;
+                    currentStreamFromFastInnertube = ready.fastInnertube;
+                    currentStreamClient = ready.sourceClient;
                     try { prepareSource(ready.url, ready.headers); } catch (Exception e) { fail(e); }
                 });
             } catch (Exception e) {
@@ -897,18 +953,38 @@ public class PlayerManager {
         return resolveToCache(videoId, target, false);
     }
 
+    private boolean isCachedStreamAllowed(CachedStream cached, Set<String> excludedClients) {
+        if (cached == null) return false;
+        if (cached.fastInnertube) {
+            if (!isFastClientAvailable(cached.sourceClient)) return false;
+        }
+        return excludedClients == null || !excludedClients.contains(cached.sourceClient);
+    }
+
     /** [key] es la clave de la cache; con [video] se pide un MP4 con imagen y sonido en vez de solo audio. */
     private CachedStream resolveToCache(String key, String target, boolean video) throws Exception {
+        return resolveToCache(key, target, video, !video && hasAnyFastClientAvailable(null), Collections.emptySet(), false);
+    }
+
+    private CachedStream resolveToCache(String key, String target, boolean video, boolean allowFast,
+                                        Set<String> excludedClients, boolean forceProbe) throws Exception {
         final long startedAt = System.currentTimeMillis();
         JSONObject info = null;
-        if (!video) {
-            info = resolveFastAudio(target);
+        boolean fromFast = false;
+        String sourceClient = "";
+        if (!video && allowFast) {
+            info = resolveFastAudio(target, excludedClients);
+            if (info != null) {
+                fromFast = true;
+                sourceClient = info.optString("fast_client", cl.arichard.descargador.util.YoutubeApi.FAST_CLIENT_VISIONOS);
+            }
         }
         if (info == null) {
             DescargadorApp app = (DescargadorApp) context;
             if (!app.awaitReady(20)) throw new IllegalStateException(
                     app.getInitError() == null ? cl.arichard.descargador.util.Tr.t("El reproductor todavía se está preparando") : app.getInitError());
-            info = resolveOnlineInfo(target, video);
+            info = resolveOnlineInfo(target, video, excludedClients, forceProbe);
+            sourceClient = info.optString("_musicbox_client", "");
         }
         String stream = info.getString("url");
         Map<String, String> headers = new HashMap<>();
@@ -920,14 +996,29 @@ public class PlayerManager {
         long length = info.optLong("content_length", -1);
         if (info.optString("protocol").startsWith("m3u8")) headers.put("X-MusicBox-HLS", "1");
         if (length > 0) headers.put(LENGTH_KEY, String.valueOf(length));
-        CachedStream resolved = new CachedStream(stream, headers);
+        CachedStream resolved = new CachedStream(stream, headers, fromFast, sourceClient);
         synchronized (STREAM_CACHE) { STREAM_CACHE.put(key, resolved); }
-        Log.i("MusicBoxPlayer", "Stream resolved in " + (System.currentTimeMillis() - startedAt) + " ms");
+        Log.i("MusicBoxPlayer", "Stream resolved via " + (fromFast ? "fast:" + sourceClient : "yt-dlp:" + sourceClient)
+                + " in " + (System.currentTimeMillis() - startedAt) + " ms");
         return resolved;
     }
 
-    /** Vía rápida HTTP directa (~200 ms, sin Python/yt-dlp) para audio de YouTube; devuelve null para usar yt-dlp. */
-    private JSONObject resolveFastAudio(String target) {
+    /** Orden de clientes rápidos InnerTube: primero el último que funcionó, omitiendo los que estén en cooldown o excluidos. */
+    static List<String> fastClientOrder(String preferred, Set<String> excluded) {
+        List<String> ordered = new ArrayList<>(FAST_CLIENTS.length);
+        if (preferred != null && !preferred.isEmpty()) {
+            for (String c : FAST_CLIENTS) {
+                if (c.equals(preferred) && (excluded == null || !excluded.contains(c))) ordered.add(c);
+            }
+        }
+        for (String c : FAST_CLIENTS) {
+            if (!ordered.contains(c) && (excluded == null || !excluded.contains(c))) ordered.add(c);
+        }
+        return ordered;
+    }
+
+    /** Vía rápida HTTP directa (~200 ms, sin Python/yt-dlp) probando VISIONOS y ANDROID_VR; null para usar yt-dlp. */
+    private JSONObject resolveFastAudio(String target, Set<String> excludedClients) {
         String videoId = "";
         try {
             String v = Uri.parse(target).getQueryParameter("v");
@@ -935,23 +1026,29 @@ public class PlayerManager {
         } catch (Exception ignored) {}
         if (videoId.isEmpty() && target != null && target.matches("[A-Za-z0-9_-]{11}")) videoId = target;
         if (videoId.isEmpty()) return null;
-        final long start = System.currentTimeMillis();
-        JSONObject info = cl.arichard.descargador.util.YoutubeApi.resolveAudioStream(videoId);
-        if (info == null) return null;
-        String stream = info.optString("url", "");
-        if (stream.isEmpty()) return null;
-        final long apiMs = System.currentTimeMillis() - start;
-        long length = probeStream(stream, info.optJSONObject("http_headers"));
-        if (length < 0) {
-            Log.w("MusicBoxTiming", "fast-innertube probe FAILED after " + (System.currentTimeMillis() - start) + "ms");
-            return null;
+        for (String clientId : fastClientOrder(preferredFastClient, excludedClients)) {
+            if (!isFastClientAvailable(clientId)) continue;
+            final long start = System.currentTimeMillis();
+            JSONObject info = cl.arichard.descargador.util.YoutubeApi.resolveAudioStream(videoId, clientId);
+            if (info == null) continue;
+            String stream = info.optString("url", "");
+            if (stream.isEmpty()) continue;
+            final long apiMs = System.currentTimeMillis() - start;
+            long length = probeStream(stream, info.optJSONObject("http_headers"));
+            if (length < 0) {
+                Log.w("MusicBoxTiming", "fast-innertube(" + clientId + ") probe FAILED after "
+                        + (System.currentTimeMillis() - start) + "ms");
+                continue;
+            }
+            if (length == 0) length = knownLength(info, stream);
+            if (isImpossiblySmall(length, info.optDouble("duration", 0))) continue;
+            try { if (length > 0) info.put("content_length", length); } catch (Exception ignored) {}
+            preferredFastClient = clientId;
+            Log.i("MusicBoxTiming", "client=fast-innertube(" + clientId + ") api=" + apiMs + "ms probe="
+                    + (System.currentTimeMillis() - start - apiMs) + "ms length=" + length);
+            return info;
         }
-        if (length == 0) length = knownLength(info, stream);
-        if (isImpossiblySmall(length, info.optDouble("duration", 0))) return null;
-        try { if (length > 0) info.put("content_length", length); } catch (Exception ignored) {}
-        Log.i("MusicBoxTiming", "client=fast-innertube api=" + apiMs + "ms probe="
-                + (System.currentTimeMillis() - start - apiMs) + "ms length=" + length);
-        return info;
+        return null;
     }
 
     /** Índice de la canción que sonará después de la actual, o -1 si no hay. */
@@ -1012,24 +1109,45 @@ public class PlayerManager {
 
     /** Orden de clientes de yt-dlp: primero el último que funcionó (por defecto «», el cliente nativo de yt-dlp). */
     static String[] clientOrder(boolean video, String preferred) {
-        String[] base = STREAM_CLIENTS;
-        String chosen = preferred == null ? "" : preferred;
-        int index = -1;
-        for (int i = 0; i < base.length; i++) if (base[i].equals(chosen)) { index = i; break; }
-        if (index <= 0) return base.clone();
-        String[] ordered = new String[base.length];
-        ordered[0] = chosen;
-        int pos = 1;
-        for (int i = 0; i < base.length; i++) if (i != index) ordered[pos++] = base[i];
-        return ordered;
+        return clientOrder(video, preferred, Collections.emptySet());
     }
 
-    private JSONObject resolveOnlineInfo(String target) throws Exception { return resolveOnlineInfo(target, false); }
+    /**
+     * Orden de clientes de yt-dlp excluyendo temporalmente los que ya fallaron al reproducir esta pista
+     * (si se agotaron todos, los reintenta al final como último recurso).
+     */
+    static String[] clientOrder(boolean video, String preferred, Set<String> excluded) {
+        String[] base = STREAM_CLIENTS;
+        String chosen = preferred == null ? "" : preferred;
+        List<String> primary = new ArrayList<>(base.length);
+        List<String> deferred = new ArrayList<>(base.length);
+        if (excluded == null || !excluded.contains(chosen)) {
+            for (String c : base) if (c.equals(chosen)) { primary.add(c); break; }
+        }
+        for (String c : base) {
+            if (primary.contains(c)) continue;
+            if (excluded != null && excluded.contains(c)) deferred.add(c);
+            else primary.add(c);
+        }
+        primary.addAll(deferred);
+        return primary.toArray(new String[0]);
+    }
 
-    private JSONObject resolveOnlineInfo(String target, boolean video) throws Exception {
+    private static String nextYtDlpClientAfter(String failedClient, Set<String> excluded) {
+        for (String c : STREAM_CLIENTS) {
+            if (!c.equals(failedClient) && (excluded == null || !excluded.contains(c))) return c;
+        }
+        return STREAM_CLIENTS[0];
+    }
+
+    private JSONObject resolveOnlineInfo(String target) throws Exception {
+        return resolveOnlineInfo(target, false, Collections.emptySet(), false);
+    }
+
+    private JSONObject resolveOnlineInfo(String target, boolean video, Set<String> excludedClients, boolean forceProbe) throws Exception {
         // "" (cliente por defecto de yt-dlp) va primero: sigue los cambios anti-bot/PO-token de YouTube igual que las
         // descargas. Los combos con «web,android» y «player_skip=webpage,configs» disparan new_player_ytcfg en yt-dlp.
-        String[] clients = clientOrder(video, video ? preferredVideoClient : preferredAudioClient);
+        String[] clients = clientOrder(video, video ? preferredVideoClient : preferredAudioClient, excludedClients);
         Exception lastError = null;
         for (String client : clients) {
             final long clientStart = System.currentTimeMillis();
@@ -1056,15 +1174,18 @@ public class PlayerManager {
                     continue;
                 if (!stream.isEmpty()) {
                     // El tamaño ya viene en la respuesta de yt-dlp o en el propio enlace: así se evita una petición
-                    // de comprobación (unos 2,7 s en el celular). Si el enlace está roto, el reproductor reintenta.
+                    // de comprobación en condiciones normales. En recuperación (forceProbe) sí verificamos con probeStream.
                     if (video && info.optString("protocol").startsWith("m3u8")) {
                         preferredVideoClient = client;
+                        info.put("_musicbox_client", client);
                         return info;
                     }
-                    long length = knownLength(info, stream);
-                    if (length <= 0) length = probeStream(stream, info.optJSONObject("http_headers"));
+                    long length = forceProbe ? probeStream(stream, info.optJSONObject("http_headers")) : knownLength(info, stream);
+                    if (!forceProbe && length <= 0) length = probeStream(stream, info.optJSONObject("http_headers"));
+                    if (forceProbe && length == 0) length = knownLength(info, stream);
                     Log.i("MusicBoxTiming", "client=" + client + " yt-dlp=" + extracted + "ms probe="
-                            + (System.currentTimeMillis() - clientStart - extracted) + "ms length=" + length);
+                            + (System.currentTimeMillis() - clientStart - extracted) + "ms length=" + length
+                            + (forceProbe ? " (recovery-probed)" : ""));
                     if (length >= 0) {
                         // Un archivo de unos pocos KB para una canción de minutos es un señuelo de YouTube: no se puede reproducir.
                         if (isImpossiblySmall(length, info.optDouble("duration", 0))) {
@@ -1075,6 +1196,7 @@ public class PlayerManager {
                         }
                         if (length > 0) info.put("content_length", length);
                         if (video) preferredVideoClient = client; else preferredAudioClient = client;
+                        info.put("_musicbox_client", client);
                         return info;
                     }
                 }
@@ -1199,6 +1321,7 @@ public class PlayerManager {
                 int duration = engine.getDuration();
                 for (PlaybackListener listener : new ArrayList<>(listeners)) listener.onProgressUpdate(position, duration);
                 savePosition();
+                refreshNotification();
                 scheduleProgress();
             }
 
@@ -1237,7 +1360,12 @@ public class PlayerManager {
         }
         if (playbackRecoveryAttempts > 0 && position - recoveryStartPosition > RECOVERY_RESET_MS) {
             playbackRecoveryAttempts = 0;
+            failedClientsForTrack.clear();
         }
+        boolean failedFastStream = currentStreamFromFastInnertube;
+        String failedClient = currentStreamClient;
+        currentStreamFromFastInnertube = false;
+        currentStreamClient = "";
         prepared = false;
         releasePlayer();
         boolean offline = online && context instanceof DescargadorApp && !((DescargadorApp) context).hasNetwork();
@@ -1245,8 +1373,26 @@ public class PlayerManager {
         boolean permanentUnavailable = online && (errText.contains("private video") || errText.contains("video unavailable")
                 || errText.contains("has been removed") || errText.contains("no longer available") || errText.contains("terminated"));
         if (online && currentSong != null && playWhenReady && !offline && !permanentUnavailable && playbackRecoveryAttempts < MAX_RECOVERY_ATTEMPTS) {
+            if (failedFastStream) {
+                String fastId = failedClient.isEmpty()
+                        ? cl.arichard.descargador.util.YoutubeApi.FAST_CLIENT_VISIONOS : failedClient;
+                failedClientsForTrack.add(fastId);
+                putFastClientInCooldown(fastId);
+                cl.arichard.descargador.util.YoutubeApi.resetVisitorData();
+                Log.w("MusicBoxPlayer", "fast-innertube(" + fastId + ") failed during playback; rotating to next fallback");
+            } else {
+                failedClientsForTrack.add(failedClient);
+                if (videoMode) {
+                    if (failedClient.equals(preferredVideoClient)) {
+                        preferredVideoClient = nextYtDlpClientAfter(failedClient, failedClientsForTrack);
+                    }
+                } else if (failedClient.equals(preferredAudioClient)) {
+                    preferredAudioClient = nextYtDlpClientAfter(failedClient, failedClientsForTrack);
+                }
+                Log.w("MusicBoxPlayer", "yt-dlp(" + failedClient + ") failed during playback; rotating to next client");
+            }
             playbackRecoveryAttempts++;
-            final int backoff = 500 * playbackRecoveryAttempts;
+            final int backoff = failedFastStream ? 100 : Math.min(1500, 350 * playbackRecoveryAttempts);
             resumePosition = position;
             String failedSource = videoMode ? VIDEO_COUNTERPARTS.get(currentOnlineVideoId) : currentOnlineVideoId;
             synchronized (STREAM_CACHE) { STREAM_CACHE.remove(streamKey(failedSource == null ? currentOnlineVideoId : failedSource, videoMode)); }
@@ -1321,8 +1467,10 @@ public class PlayerManager {
                 resumeOnFocusGain = false;
                 break;
             case AudioManager.AUDIOFOCUS_LOSS:
+                hasAudioFocus = false;
                 resumeOnFocusGain = false;
                 if (isPlaying()) { playWhenReady = false; activePlayer.pause(); notifyState(); }
+                else if (playWhenReady) { playWhenReady = false; notifyState(); }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
                 resumeOnFocusGain = isPlaying();

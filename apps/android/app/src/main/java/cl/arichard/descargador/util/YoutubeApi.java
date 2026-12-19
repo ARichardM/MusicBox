@@ -20,6 +20,9 @@ public final class YoutubeApi {
     private static final String BASE = "https://www.youtube.com/youtubei/v1/";
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
     private static final String VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+    private static final String ANDROID_VR_UA = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+    public static final String FAST_CLIENT_VISIONOS = "visionos";
+    public static final String FAST_CLIENT_ANDROID_VR = "android_vr";
     private static final Pattern VISITOR_PATTERN = Pattern.compile("\"(Cg[a-zA-Z0-9_%-]{20,})\"");
     private static final long VISITOR_TTL_MS = 30L * 60L * 1000L;
     private static final Object VISITOR_LOCK = new Object();
@@ -135,6 +138,13 @@ public final class YoutubeApi {
         return found;
     }
 
+    public static void resetVisitorData() {
+        synchronized (VISITOR_LOCK) {
+            cachedVisitorData = "";
+            visitorFetchedAtMs = 0L;
+        }
+    }
+
     private static String getVisitorData(boolean forceRefresh) throws Exception {
         long now = System.currentTimeMillis();
         synchronized (VISITOR_LOCK) {
@@ -167,27 +177,54 @@ public final class YoutubeApi {
     }
 
     /**
-     * Resuelve el enlace directo de audio vía InnerTube VISIONOS (~150-300 ms, sin arrancar Python/yt-dlp ni base.js).
-     * Devuelve un JSON compatible con PlayerManager (url, http_headers, filesize, duration) o {@code null} para usar yt-dlp.
+     * Resuelve el enlace directo de audio vía InnerTube rápido (~150-300 ms, sin arrancar Python/yt-dlp ni base.js).
+     * Prueba VISIONOS y, si falla, ANDROID_VR. Devuelve JSON compatible con PlayerManager o {@code null}.
      */
     public static JSONObject resolveAudioStream(String videoId) {
+        JSONObject info = resolveAudioStream(videoId, FAST_CLIENT_VISIONOS);
+        if (info != null) return info;
+        return resolveAudioStream(videoId, FAST_CLIENT_ANDROID_VR);
+    }
+
+    /**
+     * Resuelve el enlace directo de audio vía un cliente InnerTube rápido específico
+     * ({@link #FAST_CLIENT_VISIONOS} o {@link #FAST_CLIENT_ANDROID_VR}).
+     */
+    public static JSONObject resolveAudioStream(String videoId, String clientId) {
         if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) return null;
+        boolean androidVr = FAST_CLIENT_ANDROID_VR.equals(clientId);
+        String ua = androidVr ? ANDROID_VR_UA : VISIONOS_UA;
+        String headerClientName = androidVr ? "28" : "101";
+        String headerClientVersion = androidVr ? "1.65.10" : "1.02";
         for (int attempt = 0; attempt < 2; attempt++) {
             HttpURLConnection conn = null;
             try {
                 String visitor = getVisitorData(attempt > 0);
                 if (visitor == null || visitor.isEmpty()) return null;
-                JSONObject client = new JSONObject()
-                        .put("clientName", "VISIONOS")
-                        .put("clientVersion", "1.02")
-                        .put("deviceMake", "Apple")
-                        .put("deviceModel", "RealityDevice17,1")
-                        .put("userAgent", VISIONOS_UA)
-                        .put("osName", "visionOS")
-                        .put("osVersion", "26.5.23O471")
-                        .put("visitorData", visitor)
-                        .put("hl", "es")
-                        .put("gl", "CL");
+                JSONObject client = androidVr
+                        ? new JSONObject()
+                                .put("clientName", "ANDROID_VR")
+                                .put("clientVersion", "1.65.10")
+                                .put("deviceMake", "Oculus")
+                                .put("deviceModel", "Quest 3")
+                                .put("userAgent", ua)
+                                .put("osName", "Android")
+                                .put("osVersion", "12L")
+                                .put("androidSdkVersion", 32)
+                                .put("visitorData", visitor)
+                                .put("hl", "es")
+                                .put("gl", "CL")
+                        : new JSONObject()
+                                .put("clientName", "VISIONOS")
+                                .put("clientVersion", "1.02")
+                                .put("deviceMake", "Apple")
+                                .put("deviceModel", "RealityDevice17,1")
+                                .put("userAgent", ua)
+                                .put("osName", "visionOS")
+                                .put("osVersion", "26.5.23O471")
+                                .put("visitorData", visitor)
+                                .put("hl", "es")
+                                .put("gl", "CL");
                 JSONObject fields = new JSONObject()
                         .put("videoId", videoId)
                         .put("context", new JSONObject().put("client", client))
@@ -199,9 +236,9 @@ public final class YoutubeApi {
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("User-Agent", VISIONOS_UA);
-                conn.setRequestProperty("X-YouTube-Client-Name", "101");
-                conn.setRequestProperty("X-YouTube-Client-Version", "1.02");
+                conn.setRequestProperty("User-Agent", ua);
+                conn.setRequestProperty("X-YouTube-Client-Name", headerClientName);
+                conn.setRequestProperty("X-YouTube-Client-Version", headerClientVersion);
                 conn.setRequestProperty("X-Goog-Visitor-Id", visitor);
                 conn.getOutputStream().write(fields.toString().getBytes("UTF-8"));
                 if (conn.getResponseCode() != 200) continue;
@@ -253,7 +290,8 @@ public final class YoutubeApi {
                 }
                 JSONObject result = new JSONObject();
                 result.put("url", best.getString("url"));
-                result.put("http_headers", new JSONObject().put("User-Agent", VISIONOS_UA));
+                result.put("http_headers", new JSONObject().put("User-Agent", ua));
+                result.put("fast_client", androidVr ? FAST_CLIENT_ANDROID_VR : FAST_CLIENT_VISIONOS);
                 if (size > 0) result.put("filesize", size);
                 if (duration > 0) result.put("duration", duration);
                 result.put("protocol", "https");

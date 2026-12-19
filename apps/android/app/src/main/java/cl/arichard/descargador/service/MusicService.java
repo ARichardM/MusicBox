@@ -47,6 +47,7 @@ public class MusicService extends Service {
 
     private MediaSessionCompat mediaSession;
     private boolean inForeground;
+    private String loadingCoverUrl = "";
 
     public static boolean isInForeground() {
         MusicService current = active;
@@ -93,25 +94,31 @@ public class MusicService extends Service {
         inForeground = true;
     }
 
-    private void detachForeground(Notification notification) {
-        if (inForeground) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_DETACH);
-            } else {
-                stopForeground(false);
-            }
-            inForeground = false;
+    private void exitForegroundAndStop() {
+        if (mediaSession != null) mediaSession.setActive(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
         }
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null && notification != null) nm.notify(NOTIFICATION_ID, notification);
+        inForeground = false;
+        stopSelf();
     }
 
-    private void applyPausedState(String title, String artist) {
+    /**
+     * Actualiza la notificación y la MediaSession manteniendo el servicio en primer plano
+     * también en pausa, para que el sistema no mate el servicio ni la MediaSession y los
+     * controles de notificación y audífonos respondan sin lanzar ForegroundServiceStartNotAllowedException.
+     */
+    private void applyStateInPlace(String title, String artist, boolean isPlaying) {
         if (title == null) return;
-        PlayerManager pm = PlayerManager.getInstance();
-        if (pm.shouldKeepServiceForeground()) return;
-        Notification notification = buildNotification(title, artist != null ? artist : "MusicBox", false);
-        detachForeground(notification);
+        Notification notification = buildNotification(title, artist != null ? artist : "MusicBox", isPlaying);
+        if (inForeground) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(NOTIFICATION_ID, notification);
+        } else {
+            enterForeground(notification);
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -122,7 +129,16 @@ public class MusicService extends Service {
 
             // Handle headset / Bluetooth hardware media buttons
             if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
+                if (!inForeground) {
+                    Song current = pm.getCurrentSong();
+                    String title = current != null ? current.getTitle() : "MusicBox";
+                    String artist = current != null && current.getArtist() != null ? current.getArtist() : "MusicBox";
+                    enterForeground(buildNotification(title, artist, pm.isPlaying()));
+                }
                 MediaButtonReceiver.handleIntent(mediaSession, intent);
+                if (pm.getCurrentSong() == null && !pm.shouldKeepServiceForeground()) {
+                    exitForegroundAndStop();
+                }
                 return START_NOT_STICKY;
             }
 
@@ -136,51 +152,31 @@ public class MusicService extends Service {
                 handleControl(action);
             } else if (ACTION_STOP.equals(action)) {
                 pm.pause();
-                if (mediaSession != null) mediaSession.setActive(false);
                 if (startedForeground && !inForeground) {
                     enterForeground(buildNotification("MusicBox", "", false));
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_REMOVE);
-                } else {
-                    stopForeground(true);
-                }
-                inForeground = false;
-                stopSelf();
+                exitForegroundAndStop();
                 return START_NOT_STICKY;
             }
 
             String title = intent.getStringExtra(EXTRA_TITLE);
             String artist = intent.getStringExtra(EXTRA_ARTIST);
             boolean isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, pm.isPlaying());
-            boolean keepForeground = intent.getBooleanExtra(EXTRA_KEEP_FOREGROUND, pm.shouldKeepServiceForeground());
 
             if (title == null && pm.getCurrentSong() != null) {
                 title = pm.getCurrentSong().getTitle();
                 artist = pm.getCurrentSong().getArtist();
                 isPlaying = pm.isPlaying();
-                keepForeground = pm.shouldKeepServiceForeground();
             } else if (ACTION_UPDATE.equals(action) && pm.getCurrentSong() != null && !pm.shouldKeepServiceForeground()) {
                 isPlaying = pm.isPlaying();
-                keepForeground = false;
             }
 
             if (title != null) {
                 Notification notification = buildNotification(title, artist != null ? artist : "MusicBox", isPlaying);
-                if (keepForeground) {
-                    enterForeground(notification);
-                } else {
-                    // Android O+ exige llamar a startForeground tras startForegroundService;
-                    // luego soltamos de inmediato para no retener el servicio en primer plano en pausa.
-                    if (startedForeground && !inForeground) enterForeground(notification);
-                    detachForeground(notification);
-                }
+                enterForeground(notification);
             } else if (startedForeground && !inForeground) {
                 enterForeground(buildNotification("MusicBox", "", false));
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE);
-                else stopForeground(true);
-                inForeground = false;
-                stopSelf();
+                exitForegroundAndStop();
             }
         }
         return START_NOT_STICKY;
@@ -239,6 +235,8 @@ public class MusicService extends Service {
 
         if (mediaSession == null) {
             initMediaSession();
+        } else if (!mediaSession.isActive()) {
+            mediaSession.setActive(true);
         }
 
         long actions = PlaybackStateCompat.ACTION_PLAY
@@ -249,7 +247,8 @@ public class MusicService extends Service {
                 | PlaybackStateCompat.ACTION_SEEK_TO
                 | PlaybackStateCompat.ACTION_STOP;
 
-        int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+        int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING
+                : (pm.isLoading() ? PlaybackStateCompat.STATE_BUFFERING : PlaybackStateCompat.STATE_PAUSED);
         boolean shuffle = pm.isShuffle();
         int repeat = pm.getRepeatMode();
         boolean favorite = cl.arichard.descargador.data.PlaylistManager.getInstance(this).isFavoriteSong(song);
@@ -279,8 +278,22 @@ public class MusicService extends Service {
         Bitmap art = null;
         if (song != null) {
             if (song.getAlbum() != null) metaBuilder.putString(MediaMetadataCompat.METADATA_KEY_ALBUM, song.getAlbum());
-            if (song.getCoverPath() != null) {
-                art = CoverArtLoader.getInstance().getBitmap(song.getCoverPath());
+            String cover = song.getCoverPath();
+            if (cover != null) {
+                art = CoverArtLoader.getInstance().getBitmap(cover);
+                if (art == null && (cover.startsWith("http://") || cover.startsWith("https://"))
+                        && !cover.equals(loadingCoverUrl)) {
+                    loadingCoverUrl = cover;
+                    final String songPath = song.getPath();
+                    cl.arichard.descargador.util.ImageLoader.getInstance().loadBitmap(cover, loaded -> {
+                        if (cover.equals(loadingCoverUrl)) loadingCoverUrl = "";
+                        Song cur = PlayerManager.getInstance().getCurrentSong();
+                        if (loaded != null && active == this && inForeground
+                                && cur != null && songPath.equals(cur.getPath())) {
+                            refresh();
+                        }
+                    });
+                }
             }
         }
         if (art != null) {
@@ -289,9 +302,11 @@ public class MusicService extends Service {
         }
         mediaSession.setMetadata(metaBuilder.build());
 
+        Intent openIntent = new Intent(this, NowPlayingActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent openApp = PendingIntent.getActivity(
             this, 0,
-            new Intent(this, NowPlayingActivity.class),
+            openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
@@ -340,20 +355,28 @@ public class MusicService extends Service {
     public static void updateNotification(Context context, Song song, boolean isPlaying, boolean keepForeground) {
         if (song == null || context == null) return;
         try {
-            if (!keepForeground) {
-                MusicService current = active;
-                if (current == null) return;
-                String title = song.getTitle();
-                String artist = song.getArtist();
+            MusicService current = active;
+            String title = song.getTitle();
+            String artist = song.getArtist();
+            if (current != null && current.inForeground) {
                 MAIN.post(() -> {
-                    if (active == current) current.applyPausedState(title, artist);
+                    if (active == current && current.inForeground) {
+                        current.applyStateInPlace(title, artist, isPlaying);
+                    }
+                });
+                return;
+            }
+            if (!keepForeground) {
+                if (current == null) return;
+                MAIN.post(() -> {
+                    if (active == current) current.applyStateInPlace(title, artist, false);
                 });
                 return;
             }
             Intent serviceIntent = new Intent(context, MusicService.class);
             serviceIntent.setAction(ACTION_UPDATE);
-            serviceIntent.putExtra(EXTRA_TITLE, song.getTitle());
-            serviceIntent.putExtra(EXTRA_ARTIST, song.getArtist());
+            serviceIntent.putExtra(EXTRA_TITLE, title);
+            serviceIntent.putExtra(EXTRA_ARTIST, artist);
             serviceIntent.putExtra(EXTRA_IS_PLAYING, isPlaying);
             serviceIntent.putExtra(EXTRA_KEEP_FOREGROUND, true);
 
@@ -364,17 +387,23 @@ public class MusicService extends Service {
                 context.startService(serviceIntent);
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            android.util.Log.w("MusicService", "Could not update playback service notification", e);
         }
     }
 
-    /** Al cerrar la app desde recientes la música se detiene y la notificación desaparece. */
+    /**
+     * Como YouTube Music: si la música sigue sonando o cargando la siguiente pista, cerrar la app
+     * desde recientes mantiene la reproducción activa en segundo plano. Si está en pausa, detiene
+     * el servicio y limpia la notificación.
+     */
     @Override public void onTaskRemoved(Intent rootIntent) {
-        PlayerManager.getInstance().stopAndRelease();
-        if (mediaSession != null) mediaSession.setActive(false);
-        stopForeground(true);
-        inForeground = false;
-        stopSelf();
+        PlayerManager pm = PlayerManager.getInstance();
+        if (pm.shouldKeepServiceForeground()) {
+            super.onTaskRemoved(rootIntent);
+            return;
+        }
+        pm.stopAndRelease();
+        exitForegroundAndStop();
         super.onTaskRemoved(rootIntent);
     }
 

@@ -469,6 +469,7 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
     private void setupPlayerGestures() {
         cl.arichard.descargador.util.PlayerDismissLayout gestures =
                 (cl.arichard.descargador.util.PlayerDismissLayout) nowPlayingRoot;
+        gestures.setDismissTarget(nowPlayingCoordinator);
         gestures.setDismissAction(this::closeWithSlideDown);
         gestures.setTrackActions(
                 () -> PlayerManager.getInstance().playNext(),
@@ -548,8 +549,9 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent event) {
         android.view.View queue = findViewById(R.id.queueSheet);
-        // También se puede cerrar mientras se está asentando o quedó a media altura.
+        // También se puede cerrar mientras se está asentando o quedó a media altura, pero nunca si está colapsada.
         boolean expanded = queueBehavior != null && queue != null
+                && queueBehavior.getState() != com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_COLLAPSED
                 && queue.getTop() < nowPlayingCoordinator.getHeight() - queueBehavior.getPeekHeight() - 1;
         switch (event.getActionMasked()) {
             case android.view.MotionEvent.ACTION_DOWN:
@@ -585,12 +587,17 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         return super.dispatchTouchEvent(event);
     }
 
+    private boolean closingNowPlaying;
+
     private void closeWithSlideDown() {
+        if (closingNowPlaying) return;
+        closingNowPlaying = true;
         int screenHeight = getResources().getDisplayMetrics().heightPixels;
+        nowPlayingCoordinator.animate().cancel();
         nowPlayingCoordinator.animate()
                 .translationY(screenHeight)
                 .alpha(0.0f)
-                .setDuration(220)
+                .setDuration(200)
                 .withEndAction(() -> { finish(); overridePendingTransition(0, 0); })
                 .start();
     }

@@ -133,7 +133,7 @@ public class BatteryOptimizationTest {
     }
 
     @Test
-    public void serviceForegroundRequirementReleasesOnPause() throws Exception {
+    public void serviceForegroundRequirementCoversTransitionsAndFocusLoss() throws Exception {
         var context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences("player", 0).edit().clear().putBoolean("autoplay", false).commit();
         TestPlayer player = new TestPlayer();
@@ -142,11 +142,22 @@ public class BatteryOptimizationTest {
         FakeEngine engine = new FakeEngine();
         try {
             player.playSong(song, Collections.singletonList(song), false);
+            assertTrue("Starting/loading a track must keep foreground service active",
+                    player.shouldKeepServiceForeground());
+
             set(player, "activePlayer", engine);
             set(player, "prepared", true);
             assertTrue("Playing state requires foreground service", player.shouldKeepServiceForeground());
+
+            // Transient audio focus loss (notification/call) must keep foreground so background resume succeeds
+            engine.pause();
+            set(player, "resumeOnFocusGain", true);
+            assertTrue("Transient focus loss must keep foreground service active",
+                    player.shouldKeepServiceForeground());
+
             player.pause();
-            assertFalse("Paused state must detach foreground service", player.shouldKeepServiceForeground());
+            assertFalse("Explicit pause marks playback inactive for task removal",
+                    player.shouldKeepServiceForeground());
         } finally {
             player.stopAndRelease();
         }
