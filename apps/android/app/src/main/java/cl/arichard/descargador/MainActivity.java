@@ -1280,7 +1280,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         label.setTextColor(AccentColors.getColor(this, R.color.text_primary));
         label.setTextSize(17);
         label.setTypeface(null, android.graphics.Typeface.BOLD);
-        label.setAccessibilityHeading(true);
+        androidx.core.view.ViewCompat.setAccessibilityHeading(label, true);
         section.addView(label);
         android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
