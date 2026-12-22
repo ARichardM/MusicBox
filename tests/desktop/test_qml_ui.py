@@ -16,6 +16,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QFont, QFontDatabase, QImage, QColor
 from PySide6.QtWidgets import QApplication
+import i18n
 import musicbox_desktop as module
 from downloads_controller import DownloadsController
 from importer_controller import ImporterImageProvider
@@ -24,6 +25,14 @@ APP = QApplication.instance() or QApplication([])
 
 
 class QmlUiTests(unittest.TestCase):
+    def setUp(self):
+        # Los textos esperados están en español: el idioma «auto» no debe depender del equipo que ejecuta las pruebas.
+        original = i18n.resolve
+        patcher = patch.object(i18n, "resolve", lambda setting: "es" if setting == "auto" else original(setting))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(i18n.set_language, "es")
+
     def window_for(self, bridge):
         QQuickStyle.setStyle("Material")
         if os.environ.get("MUSICBOX_UI_PREVIEW_DIR"):

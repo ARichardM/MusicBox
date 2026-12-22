@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QSettings
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QApplication
 
+import i18n
 import musicbox_desktop as app_module
 import track_identity as identity
 
@@ -66,6 +67,10 @@ def make_bridge():
 
 
 class PlaylistIdentityTest(unittest.TestCase):
+    def setUp(self):
+        # Los avisos esperados están en español, sin importar el idioma del equipo ni el de otra prueba anterior.
+        i18n.set_language("es")
+
     def test_locate_uses_playback_source_after_navigating_to_another_section(self):
         bridge = make_bridge()
         bridge._current = dict(bridge._library_all[0])

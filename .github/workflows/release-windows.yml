@@ -61,8 +61,10 @@ jobs:
           if ($code -ne 0) {
             $lines = Get-Content desktop-tests.log
             for ($i = 0; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -match '^(FAIL|ERROR): ') {
-                $tail = ($lines[$i..([Math]::Min($i + 40, $lines.Count - 1))] | Where-Object { $_ -match '(Error|assert|File ".*tests)' } | Select-Object -Last 4) -join ' | '
+              if ($lines[$i] -match '^(FAIL|ERROR): test') {
+                $block = @()
+                for ($j = $i + 2; $j -lt $lines.Count -and $lines[$j] -notmatch '^(={20,}|-{20,})$'; $j++) { $block += $lines[$j] }
+                $tail = ($block | Where-Object { $_ -match '(File ".*tests|Error|Exception|assert)' } | Select-Object -Last 6) -join ' | '
                 Write-Output "::error::$($lines[$i]) :: $tail"
               }
             }
