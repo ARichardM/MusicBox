@@ -51,6 +51,26 @@ public class SongMenuActionsTest {
         assertEquals(Arrays.asList(song.getPath()), manager.getSongPaths("Destino"));
         assertTrue(manager.getSongPaths("Origen").isEmpty());
     }
+
+    @Test public void moveCanonicalizesBothLegacyAliasesAndPreservesDestinationDate() throws Exception {
+        PlaylistManager manager = fresh();
+        Song song = local("Enlazada");
+        manager.importJson(new org.json.JSONObject("{playlists:{Origen:['abc','" + song.getPath()
+                + "'],Destino:['" + song.getPath() + "','abc']},onlineTracks:{abc:{title:'Enlazada'}},"
+                + "entryAddedAt:{Destino:{'" + song.getPath() + "':123,abc:456}}}"));
+        manager.linkLocalFile(song.getPath(), "abc");
+        java.util.concurrent.atomic.AtomicInteger saves = new java.util.concurrent.atomic.AtomicInteger();
+        manager.setChangeListener(saves::incrementAndGet);
+        try {
+            assertTrue(manager.moveSongToPlaylist("Origen", "Destino", song));
+            assertEquals(1, saves.get());
+            assertEquals(Collections.singletonList("youtube:abc"), manager.getSongPaths("Destino"));
+            assertTrue(manager.getSongPaths("Origen").isEmpty());
+            assertEquals(Long.valueOf(123), manager.membershipDates("Destino").get("youtube:abc"));
+        } finally {
+            manager.setChangeListener(null);
+        }
+    }
     private static Song local(String title) {
         return new Song(1, title, "Artista", "Album", 1000, "/music/" + title.replace(' ', '_') + ".mp3", "/music", 0);
     }
@@ -67,7 +87,7 @@ public class SongMenuActionsTest {
         manager.addOnlineTrack("Rock", track);
         manager.addOnlineTrack("Favoritos", track);
         Song file = local("Luis Jara - No sabía Video Oficial HD");
-        manager.linkLocalSongs(Arrays.asList(file));
+        manager.linkLocalFile(file.getPath(), track.getId());
         assertEquals("youtube:abc", manager.canonicalKey(file));
         return file;
     }
@@ -86,7 +106,7 @@ public class SongMenuActionsTest {
         assertTrue(manager.removeSongFromPlaylist("Rock", file.getPath()));
         assertTrue(manager.getSongPaths("Rock").isEmpty());
         assertEquals(Collections.singletonList("youtube:abc"), manager.getSongPaths("Favoritos"));
-        assertTrue(manager.hasLocalCopy("abc"));
+        assertEquals("abc", manager.videoIdFor(file.getPath()));
     }
 
     @Test public void removeFromPlaylistWorksForAnOnlineSong() {

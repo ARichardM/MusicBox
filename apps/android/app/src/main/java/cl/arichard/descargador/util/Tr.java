@@ -14,6 +14,17 @@ public final class Tr {
         m.put("Ese código no es de MusicBox.", "That code is not from MusicBox.");
         m.put("¿Autorizar el inicio de sesión?", "Authorize the sign-in?");
         m.put("El otro equipo entrará con tu cuenta. Si no fuiste tú, cancela.", "The other device will sign in with your account. If it was not you, cancel.");
+        m.put("Hecho para ti", "Made for you");
+        m.put("Mixes rápidos", "Quick mixes");
+        m.put("Vuelve a escuchar", "Listen again");
+        m.put("Tu mix semanal", "Your weekly mix");
+        m.put("Tus más escuchadas", "Your most played");
+        m.put("Mix de %1", "%1 Mix");
+        m.put("%1 y artistas similares", "%1 and similar artists");
+        m.put("Canciones parecidas", "Similar songs");
+        m.put("Lo que más reproduces", "What you play the most");
+        m.put("Las canciones que marcaste", "Songs you liked");
+        m.put("Descubrimientos nuevos cada lunes", "New discoveries every Monday");
         m.put("Código", "Code");
         m.put("Autorizar", "Authorize");
         m.put("No se pudo validar la cuenta de Google.", "Could not validate the Google account.");

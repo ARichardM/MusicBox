@@ -156,3 +156,22 @@ class RelatedFetchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HomeMixTest(unittest.TestCase):
+    def test_quick_mixes_are_named_by_artist_and_never_repeat_one(self):
+        def related(video_id):
+            artist = "Taylor Swift" if video_id in {"a", "b"} else "Coldplay"
+            return [entry(video_id, channel=f"{artist} - Topic"), *[entry(f"{video_id}{i}") for i in range(5)]]
+
+        outcome = Recommender(related, lambda _q: []).compute(stats_with(("a", 5), ("b", 4), ("c", 3)), fresh=True)
+        self.assertEqual([mix["artist"] for mix in outcome["mixes"]], ["Taylor Swift", "Coldplay"])
+        self.assertEqual(outcome["mixes"][0]["tracks"][0]["id"], "a")
+        self.assertTrue(outcome["weekly_pool"])
+        self.assertFalse({"a", "b", "c"} & {song["id"] for song in outcome["weekly_pool"]})
+
+    def test_weekly_mix_rotates_on_monday_utc(self):
+        from recommendations import mix_week
+        sunday = datetime(2026, 12, 20, 23, 59, tzinfo=timezone.utc).timestamp()
+        monday = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(mix_week(monday), mix_week(sunday) + 1)

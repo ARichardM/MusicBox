@@ -7,15 +7,14 @@ se asocian a su ID por título una vez; las rutas solo se conservan para cancion
 import re
 import unicodedata
 
-from click_stats import normalize_title
-
 _SEPARATORS = re.compile(r"[\W_]+", re.UNICODE)
-_BRACKET_VIDEO_ID = re.compile(r"\[([A-Za-z0-9_-]{11})\]")
+_BRACKET_VIDEO_ID = re.compile(r"\[([A-Za-z0-9_-]{11})\](?:\.[^./\\]+)?$")
 
 
 def id_from_path(path):
     """Extrae el ID de YouTube cuando el archivo conserva el sufijo estándar ``[<11 chars>]``."""
-    match = _BRACKET_VIDEO_ID.search(str(path or ""))
+    filename = re.split(r"[/\\]", str(path or ""))[-1]
+    match = _BRACKET_VIDEO_ID.search(filename)
     return match.group(1) if match else ""
 
 
@@ -79,24 +78,30 @@ def export_online_tracks(tracks):
 
 
 def match_local_ids(local_rows, online_tracks, known=None):
-    """{ruta: id} para archivos locales cuyo título coincide con una canción de YouTube conocida."""
+    """Resuelve primero los enlaces guardados y los IDs del nombre de archivo."""
     by_title = {}
     for key, meta in (online_tracks or {}).items():
-        for title in (normalize_title(meta.get("title", "")), loose_title(meta.get("title", ""))):
-            if title:
-                by_title.setdefault(title, set()).add(meta.get("id") or bare_id(key))
+        title = loose_title(meta.get("title", ""))
+        video_id = meta.get("id") or bare_id(key)
+        if title and video_id:
+            by_title.setdefault(title, set()).add(video_id)
     result = dict(known or {})
+    legacy = {}
     for row in local_rows:
         path = row.get("path", "")
-        if not path or path in result:
+        if not path:
             continue
-        bracket_id = id_from_path(path)
-        if bracket_id:
+        if path not in result and (bracket_id := id_from_path(path)):
             result[path] = bracket_id
-            continue
-        matches = by_title.get(loose_title(row.get("title", ""))) or by_title.get(normalize_title(row.get("title", "")))
-        if matches and len(matches) == 1:
-            result[path] = next(iter(matches))
+        title = loose_title(row.get("title", ""))
+        if title and title in by_title:
+            legacy.setdefault(title, set()).add(path)
+    # Una coincidencia heredada requiere un único archivo y un único ID
+    # con el mismo título completo. Si hay varias versiones, se conserva la ruta.
+    for title, paths in legacy.items():
+        matches = by_title[title]
+        if len(paths) == len(matches) == 1:
+            result.setdefault(next(iter(paths)), next(iter(matches)))
     return result
 
 

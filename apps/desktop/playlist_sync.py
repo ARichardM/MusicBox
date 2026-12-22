@@ -5,6 +5,8 @@ eliminaciones intencionales de entradas presentes en la base sí se sincronizan.
 """
 from copy import deepcopy
 
+import track_identity as identity
+
 _MISSING = object()
 
 
@@ -34,7 +36,35 @@ def _merge(base, local, remote):
     return local
 
 
-def merge_playlists(base, local, remote):
+def _normalize_memberships(section, path_ids, online_tracks):
+    if not isinstance((section or {}).get("playlists"), dict):
+        return section
+    result = dict(section, playlists={})
+    dates = {}
+    for name, entries in section["playlists"].items():
+        aliases = {}
+        for entry in entries:
+            video_id = identity.portable_id(entry, online_tracks) or path_ids.get(entry) or identity.id_from_path(entry)
+            aliases[entry] = identity.entry_for(video_id) or entry
+        result["playlists"][name] = list(dict.fromkeys(aliases.values()))
+        known = section.get("entryAddedAt", {}).get(name, {})
+        dates[name] = {}
+        for entry, canonical in aliases.items():
+            date = known.get(entry, 0)
+            previous = dates[name].get(canonical, 0)
+            dates[name][canonical] = min(date, previous) if date and previous else date or previous
+    if "entryAddedAt" in section:
+        result["entryAddedAt"] = dates
+    return result
+
+
+def merge_playlists(base, local, remote, *, path_ids=None):
+    if path_ids is not None:
+        online_tracks = {}
+        for source in (base, local, remote):
+            online_tracks.update(identity.normalize_online_tracks((source or {}).get("onlineTracks")))
+        base, local, remote = (_normalize_memberships(source, path_ids, online_tracks)
+                               for source in (base, local, remote))
     result = deepcopy(_merge(base or {}, local or {}, remote or {}))
     if any("entryAddedAt" in (source or {}) for source in (base, local, remote)):
         dates = {}

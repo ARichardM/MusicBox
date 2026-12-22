@@ -234,6 +234,48 @@ class BridgeTests(unittest.TestCase):
         release.set()
         self.bridge.cancelLinkLogin()
 
+    def test_results_from_a_cancelled_attempt_cannot_replace_a_retried_code(self):
+        release = threading.Event()
+        info = {"code": "SECOND", "poll_token": "test-token", "expires_in": 120}
+        with patch.object(musicbox_link, "start", return_value=info), \
+                patch.object(musicbox_link, "wait", side_effect=lambda *a, **kw: (release.wait(3), {"state": "cancelled"})[1]), \
+                patch.object(musicbox_link, "cancel"):
+            self.bridge.startLinkLogin()
+            self.assertTrue(self.wait(lambda: self.bridge.linkState == "waiting"))
+            old = self.bridge._link_generation
+            self.bridge.cancelLinkLogin()
+            self.bridge.startLinkLogin()
+            self.assertTrue(self.wait(lambda: self.bridge.linkCode == "SECOND"))
+            self.bridge._apply_link_result({"state": "error", "message": "Error antiguo"}, old)
+            self.bridge._apply_link_result({"state": "approved", "session": SESSION}, old)
+            self.assertEqual(self.bridge.linkState, "waiting")
+            self.assertFalse(self.bridge.authBusy)
+            self.bridge.cancelLinkLogin()
+            release.set()
+
+    def test_expiry_renews_a_valid_code_and_offer_refresh_when_limit_is_reached(self):
+        release = threading.Event()
+        self.bridge._cloud.configured = True
+        tickets = [{"code": code, "poll_token": "test-token", "expires_in": 12}
+                   for code in ("FIRST1", "SECOND")]
+        with patch.object(musicbox_link, "start", side_effect=tickets), \
+                patch.object(musicbox_link, "wait", side_effect=lambda *a, **kw: (release.wait(3), {"state": "cancelled"})[1]):
+            self.bridge.startLinkLogin()
+            self.assertTrue(self.wait(lambda: self.bridge.linkCode == "FIRST1"))
+            self.assertEqual(self.bridge.linkRemaining, 12)
+            self.bridge._link_started_at -= 12
+            self.bridge._link_expires_at = time.monotonic() - 1
+            self.bridge._tick_link_countdown()
+            self.assertTrue(self.wait(lambda: self.bridge.linkCode == "SECOND"))
+            self.assertEqual(self.bridge._link_auto_retries, 1)
+            self.bridge._link_auto_retries = 3
+            self.bridge._link_started_at -= 12
+            self.bridge._link_expires_at = time.monotonic() - 1
+            self.bridge._tick_link_countdown()
+            self.assertEqual(self.bridge.linkState, "expired")
+            self.assertFalse(self.bridge._link_busy)
+            release.set()
+
 
 if __name__ == "__main__":
     unittest.main()

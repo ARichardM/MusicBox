@@ -16,11 +16,14 @@ import java.util.HashSet;
 import java.util.Set;
 import cl.arichard.descargador.model.SearchResult;
 import cl.arichard.descargador.model.Song;
+import cl.arichard.descargador.download.FileNames;
 
 public class PlaylistManager {
     private static PlaylistManager instance;
+    private final Context appContext;
     private final File storageFile;
     private final android.content.SharedPreferences localIds;
+    private final android.content.SharedPreferences legacyLocalIds;
     private final android.content.SharedPreferences backups;
     /** Downloaded file on THIS device -> its YouTube video id (paths are device specific, so this is never synced). */
     private final Map<String, String> pathToId = new HashMap<>();
@@ -38,8 +41,10 @@ public class PlaylistManager {
     private AutoDownloadListener autoDownloadListener;
 
     private PlaylistManager(Context context) {
+        this.appContext = context;
         this.storageFile = new File(context.getFilesDir(), "playlists.json");
-        this.localIds = context.getSharedPreferences("local_video_ids", Context.MODE_PRIVATE);
+        this.localIds = context.getSharedPreferences("verified_local_video_ids", Context.MODE_PRIVATE);
+        this.legacyLocalIds = context.getSharedPreferences("local_video_ids", Context.MODE_PRIVATE);
         this.backups = context.getSharedPreferences("playlist_backups", Context.MODE_PRIVATE);
         for (Map.Entry<String, ?> entry : localIds.getAll().entrySet())
             if (entry.getValue() instanceof String) pathToId.put(entry.getKey(), (String) entry.getValue());
@@ -51,8 +56,9 @@ public class PlaylistManager {
     }
 
     public static synchronized PlaylistManager getInstance(Context context) {
-        if (instance == null) {
-            instance = new PlaylistManager(context.getApplicationContext());
+        Context app = context.getApplicationContext();
+        if (instance == null || instance.appContext != app) {
+            instance = new PlaylistManager(app);
         }
         return instance;
     }
@@ -132,7 +138,7 @@ public class PlaylistManager {
         }
     }
 
-    private void save() {
+    private boolean save() {
         JSONObject cleaned = new JSONObject();
         try {
             for (Map.Entry<String, List<String>> list : playlists.entrySet()) {
@@ -141,10 +147,15 @@ public class PlaylistManager {
                 cleaned.put(list.getKey(), dates);
             }
         } catch (org.json.JSONException ignored) {}
+        JSONObject previous = entryAddedAt;
         entryAddedAt = cleaned;
-        if (!persist(exportJson())) return;
+        if (!persist(exportJson())) {
+            entryAddedAt = previous;
+            return false;
+        }
         if (changeListener != null) changeListener.run();
         for (Runnable observer : new ArrayList<>(observers)) MAIN.post(observer);
+        return true;
     }
 
     public synchronized void setChangeListener(Runnable listener) { changeListener = listener; }
@@ -177,11 +188,12 @@ public class PlaylistManager {
         return root;
     }
 
-    public synchronized void importJson(JSONObject root) {
-        if (root == null) return;
-        if (!persist(root)) return;
+    public synchronized boolean importJson(JSONObject root) {
+        if (root == null || !persist(root)) return false;
         load();
         if (!playlists.containsKey("Favoritos")) playlists.put("Favoritos", new ArrayList<>());
+        for (Runnable observer : new ArrayList<>(observers)) MAIN.post(observer);
+        return true;
     }
 
     /** Respalda la copia anterior y reemplaza el archivo de forma atómica, incluso si se cierra el proceso. */
@@ -325,7 +337,7 @@ public class PlaylistManager {
     public synchronized boolean addOnlineTrack(String playlistName, SearchResult result) {
         if (result == null) return false;
         onlineTracks.put(result.getId(), result);
-        boolean added = addSongToPlaylist(playlistName, "youtube:" + result.getId());
+        boolean added = insertEntry(playlistName, "youtube:" + result.getId());
         save();
         if (added && autoDownloadPlaylists.contains(playlistName) && autoDownloadListener != null)
             autoDownloadListener.onTrackAdded(playlistName, result);
@@ -375,7 +387,15 @@ public class PlaylistManager {
         return fallback;
     }
 
-    public synchronized boolean hasLocalCopy(String videoId) { return pathToId.containsValue(videoId); }
+    public synchronized boolean hasLocalCopy(String videoId) { return localFileFor(videoId) != null; }
+
+    public synchronized Set<String> downloadedVideoIds() {
+        Set<String> ids = new HashSet<>();
+        for (Map.Entry<String, String> entry : pathToId.entrySet()) {
+            if (new File(entry.getKey()).isFile()) ids.add(entry.getValue());
+        }
+        return ids;
+    }
 
     /** ¿La canción ya está en alguna playlist (en línea o como archivo local vinculado)? Las recomendaciones no la repiten. */
     public synchronized boolean isInAnyPlaylist(String videoId) {
@@ -397,10 +417,7 @@ public class PlaylistManager {
 
     /** The key a song is stored under in playlists: its YouTube id whenever known, so every device agrees. */
     public synchronized String canonicalKey(cl.arichard.descargador.model.Song song) {
-        if (song == null) return "";
-        if (song.isOnline()) return song.getPath();
-        String id = pathToId.get(song.getPath());
-        return id != null && onlineTracks.containsKey(id) ? "youtube:" + id : song.getPath();
+        return song == null ? "" : songIdentity(song);
     }
 
     private String portableVideoId(String entry) {
@@ -409,9 +426,12 @@ public class PlaylistManager {
     }
 
     private String entryVideoId(String entry) {
+        if (entry == null) return null;
         String id = portableVideoId(entry);
         return id != null ? id : pathToId.get(entry);
     }
+
+    synchronized Map<String, String> verifiedAliases() { return new HashMap<>(pathToId); }
 
     public synchronized String songIdentity(Song song) {
         String id = song.isOnline() ? song.getVideoId() : pathToId.get(song.getPath());
@@ -445,36 +465,38 @@ public class PlaylistManager {
         return list != null && song != null && list.stream().anyMatch(entry -> matchesPath(entry, song.getPath()));
     }
 
-    /**
-     * Links downloaded files to the YouTube tracks of the playlists (by title, once) and merges the entries that
-     * pointed to both the file and the online track, so a song can no longer be in a playlist twice.
-     */
+    /** Recupera IDs locales verificables y unifica las entradas que apuntan a la misma canción. */
     public synchronized void linkLocalSongs(List<cl.arichard.descargador.model.Song> library) {
         Map<String, Song> byPath = new HashMap<>();
-        Map<String, Set<String>> byTitle = new HashMap<>();
+        Map<String, Set<String>> localByTitle = new HashMap<>();
+        for (Song song : library) {
+            String path = song.getPath();
+            if (song.isOnline() || path == null) continue;
+            byPath.put(path, song);
+            String title = ClickStats.normalizeLoose(song.getTitle());
+            if (!title.isEmpty()) localByTitle.computeIfAbsent(title, ignored -> new HashSet<>()).add(path);
+        }
+        Set<String> legacyPlaylistPaths = new HashSet<>();
+        for (List<String> entries : playlists.values()) {
+            for (String entry : entries) if (portableVideoId(entry) == null) legacyPlaylistPaths.add(entry);
+        }
+        Map<String, Set<String>> onlineByTitle = new HashMap<>();
         for (Map.Entry<String, SearchResult> track : onlineTracks.entrySet()) {
-            for (String title : new String[]{ClickStats.normalize(track.getValue().getTitle()),
-                    ClickStats.normalizeLoose(track.getValue().getTitle())}) {
-                if (!title.isEmpty()) byTitle.computeIfAbsent(title, ignored -> new HashSet<>()).add(track.getKey());
-            }
+            String title = ClickStats.normalizeLoose(track.getValue().getTitle());
+            if (!title.isEmpty()) onlineByTitle.computeIfAbsent(title, ignored -> new HashSet<>()).add(track.getKey());
         }
         android.content.SharedPreferences.Editor editor = localIds.edit();
         boolean linked = false;
-        java.util.regex.Pattern bracketId = java.util.regex.Pattern.compile("\\[([A-Za-z0-9_-]{11})\\]");
-        for (cl.arichard.descargador.model.Song song : library) {
+        for (Song song : library) {
             String path = song.getPath();
-            if (!song.isOnline() && path != null) byPath.put(path, song);
             if (song.isOnline() || path == null || pathToId.containsKey(path)) continue;
-            java.util.regex.Matcher bracket = bracketId.matcher(path);
-            if (bracket.find()) {
-                String id = bracket.group(1);
-                pathToId.put(path, id); editor.putString(path, id); linked = true;
-                continue;
+            boolean exists = new File(path).isFile();
+            String id = exists ? FileNames.videoId(path) : null;
+            if (id == null && exists) id = recoverLegacyLink(song);
+            if (id == null && legacyPlaylistPaths.contains(path)) {
+                id = recoverUniquePlaylistEntryLink(song, localByTitle, onlineByTitle);
             }
-            Set<String> matches = byTitle.get(ClickStats.normalizeLoose(song.getTitle()));
-            if (matches == null) matches = byTitle.get(ClickStats.normalize(song.getTitle()));
-            if (matches == null || matches.size() != 1) continue;
-            String id = matches.iterator().next();
+            if (id == null) continue;
             pathToId.put(path, id); editor.putString(path, id); linked = true;
         }
         if (linked) editor.apply();
@@ -490,7 +512,7 @@ public class PlaylistManager {
                     onlineTracks.put(id, trackMetadata(id, file));
                     changed = true;
                 }
-                String key = id != null && onlineTracks.containsKey(id) ? "youtube:" + id : entry;
+                String key = id != null ? "youtube:" + id : entry;
                 if (!key.equals(entry) && dates != null) {
                     long old = dates.optLong(entry), canonical = dates.optLong(key);
                     if (old > 0 && (canonical <= 0 || old < canonical)) {
@@ -506,13 +528,64 @@ public class PlaylistManager {
         if (changed) save();
     }
 
+    private String recoverLegacyLink(Song song) {
+        // Las preferencias anteriores también contenían asociaciones que se creaban solo por título.
+        String id = legacyLocalIds.getString(song.getPath(), null);
+        SearchResult saved = id == null ? null : onlineTracks.get(id);
+        if (saved == null || !sameRecordingMetadata(song, saved)) return null;
+        for (SearchResult candidate : onlineTracks.values()) {
+            if (!id.equals(candidate.getId()) && sameRecordingMetadata(song, candidate)) return null;
+        }
+        return id;
+    }
+
+    private String recoverUniquePlaylistEntryLink(Song song, Map<String, Set<String>> localByTitle,
+                                                  Map<String, Set<String>> onlineByTitle) {
+        String title = ClickStats.normalizeLoose(song.getTitle());
+        if (title.isEmpty()) return null;
+        Set<String> localMatches = localByTitle.get(title);
+        Set<String> onlineMatches = onlineByTitle.get(title);
+        if (localMatches == null || localMatches.size() != 1 || onlineMatches == null || onlineMatches.size() != 1) {
+            return null;
+        }
+        String id = onlineMatches.iterator().next();
+        SearchResult track = onlineTracks.get(id);
+        return track != null && compatibleLegacyMetadata(song, track) ? id : null;
+    }
+
+    private static boolean compatibleLegacyMetadata(Song song, SearchResult track) {
+        String artist = ClickStats.normalizeLoose(song.getArtist());
+        String channel = ClickStats.normalizeLoose(track.getChannel().split(" · ", 2)[0]);
+        if (channel.endsWith(" topic")) channel = channel.substring(0, channel.length() - 6).trim();
+        if (!artist.isEmpty() && !artist.equals("youtube") && !channel.isEmpty() && !channel.equals("youtube")
+                && !artist.equals(channel)) {
+            return false;
+        }
+        if (song.getDuration() > 0 && track.getDurationSeconds() > 0
+                && Math.abs(song.getDuration() - track.getDurationSeconds() * 1000) > 1000) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean sameRecordingMetadata(Song song, SearchResult track) {
+        String title = ClickStats.normalizeLoose(song.getTitle());
+        String artist = ClickStats.normalizeLoose(song.getArtist());
+        String channel = ClickStats.normalizeLoose(track.getChannel().split(" · ", 2)[0]);
+        if (channel.endsWith(" topic")) channel = channel.substring(0, channel.length() - 6).trim();
+        return !title.isEmpty() && title.equals(ClickStats.normalizeLoose(track.getTitle()))
+                && !artist.isEmpty() && !artist.equals("youtube") && artist.equals(channel)
+                && song.getDuration() > 0 && track.getDurationSeconds() > 0
+                && Math.abs(song.getDuration() - track.getDurationSeconds() * 1000) <= 1000;
+    }
+
     public synchronized SearchResult getOnlineTrack(String entry) {
         return entry == null ? null : onlineTracks.get(entryVideoId(entry));
     }
 
     public synchronized boolean isOnlineTrackInPlaylist(String playlistName, String videoId) {
         List<String> list = playlists.get(playlistName);
-        return list != null && list.contains("youtube:" + videoId);
+        return videoId != null && list != null && list.stream().anyMatch(entry -> videoId.equals(entryVideoId(entry)));
     }
 
     /** Online tracks of every playlist with auto-download on, without repeats, in playlist order. */
@@ -544,17 +617,22 @@ public class PlaylistManager {
     }
 
     public synchronized boolean addSongToPlaylist(String playlistName, String songPath) {
+        boolean added = insertEntry(playlistName, songPath);
+        if (added) save();
+        return added;
+    }
+
+    private boolean insertEntry(String playlistName, String songPath) {
         List<String> list = playlists.get(playlistName);
         if (list == null) {
             list = new ArrayList<>();
             playlists.put(playlistName, list);
         }
-        if (!list.contains(songPath)) {
-            list.add(songPath);
-            Set<String> fresh = freshlyAdded.get(playlistName);
-            if (fresh == null) { fresh = new java.util.LinkedHashSet<>(); freshlyAdded.put(playlistName, fresh); }
-            fresh.add(songPath);
-            save();
+        if (list.stream().noneMatch(entry -> matchesPath(entry, songPath))) {
+            String id = entryVideoId(songPath);
+            String key = id != null && onlineTracks.containsKey(id) ? "youtube:" + id : songPath;
+            list.add(key);
+            freshlyAdded.computeIfAbsent(playlistName, ignored -> new java.util.LinkedHashSet<>()).add(key);
             return true;
         }
         return false;
@@ -586,24 +664,70 @@ public class PlaylistManager {
     }
 
     /** Mueve una entrada sin borrar archivos ni sus metadatos online. */
+    public synchronized boolean moveSongToPlaylist(String source, String destination, Song song) {
+        return song != null && moveSongToPlaylist(source, destination, song.getPath(), song);
+    }
+
     public synchronized boolean moveSongToPlaylist(String source, String destination, String path) {
+        return moveSongToPlaylist(source, destination, path, null);
+    }
+
+    private boolean moveSongToPlaylist(String source, String destination, String path, Song song) {
         if (source == null || source.equals(destination) || !playlists.containsKey(destination)) return false;
         List<String> origin = playlists.get(source);
         if (origin == null || path == null) return false;
-        String key = null;
-        for (String entry : origin) if (matchesPath(entry, path)) { key = entry; break; }
-        if (key == null) return false;
+        List<String> remaining = new ArrayList<>(origin);
+        if (!remaining.removeIf(entry -> matchesPath(entry, path))) return false;
+        String id = entryVideoId(path);
+        String key = id == null ? path : "youtube:" + id;
         List<String> target = playlists.get(destination);
+        List<String> moved = new ArrayList<>(target.size() + 1);
+        long previousDate = 0;
+        JSONObject dates = entryAddedAt.optJSONObject(destination);
         boolean alreadyPresent = false;
-        for (String entry : target) if (matchesPath(entry, path)) { alreadyPresent = true; break; }
-        if (!alreadyPresent) {
-            target.add(key);
-            freshlyAdded.computeIfAbsent(destination, ignored -> new java.util.LinkedHashSet<>()).add(key);
+        for (String entry : target) {
+            if (!matchesPath(entry, path)) {
+                moved.add(entry);
+                continue;
+            }
+            if (!alreadyPresent) moved.add(key);
+            alreadyPresent = true;
+            long date = dates == null ? 0 : dates.optLong(entry);
+            if (date > 0 && (previousDate == 0 || date < previousDate)) previousDate = date;
         }
-        origin.removeIf(entry -> matchesPath(entry, path));
+        if (!alreadyPresent) moved.add(key);
+        JSONObject previousDates = entryAddedAt;
+        if (previousDate > 0) {
+            try {
+                JSONObject updated = new JSONObject(entryAddedAt.toString());
+                updated.getJSONObject(destination).put(key, previousDate);
+                entryAddedAt = updated;
+            } catch (org.json.JSONException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+        playlists.put(source, remaining);
+        playlists.put(destination, moved);
+        boolean addedMetadata = id != null && song != null && !onlineTracks.containsKey(id);
+        if (addedMetadata) onlineTracks.put(id, trackMetadata(id, song));
+        if (!save()) {
+            playlists.put(source, origin);
+            playlists.put(destination, target);
+            entryAddedAt = previousDates;
+            if (addedMetadata) onlineTracks.remove(id);
+            return false;
+        }
+        Set<String> destinationFresh = freshlyAdded.get(destination);
+        if (!alreadyPresent) {
+            freshlyAdded.computeIfAbsent(destination, ignored -> new java.util.LinkedHashSet<>()).add(key);
+        } else if (destinationFresh != null && destinationFresh.removeIf(entry -> matchesPath(entry, path))) {
+            destinationFresh.add(key);
+        }
         Set<String> fresh = freshlyAdded.get(source);
         if (fresh != null) fresh.removeIf(entry -> matchesPath(entry, path));
-        save();
+        SearchResult track = onlineTracks.get(id);
+        if (!alreadyPresent && track != null && autoDownloadPlaylists.contains(destination) && autoDownloadListener != null)
+            autoDownloadListener.onTrackAdded(destination, track);
         return true;
     }
 
@@ -714,11 +838,11 @@ public class PlaylistManager {
         for (cl.arichard.descargador.model.Song song : library) {
             localByPath.put(song.getPath(), song);
             String id = pathToId.get(song.getPath());
-            if (id != null) localById.putIfAbsent(id, song);
+            if (id != null && new File(song.getPath()).isFile()) localById.putIfAbsent(id, song);
         }
         for (String entry : entries) {
             String id = entryVideoId(entry);
-            if (!seen.add(id != null ? id : entry)) continue;
+            if (!seen.add(id != null ? "youtube:" + id : entry)) continue;
             // A track already downloaded on this device plays from its file; otherwise it streams.
             cl.arichard.descargador.model.Song resolved = id != null ? localById.get(id) : null;
             if (resolved == null) resolved = localByPath.get(entry);

@@ -68,7 +68,8 @@ const server=http.createServer(async(req,res)=>{
           data=token===''?{items:make(0,12),continuation:'tok1'}:token==='tok1'?{items:[...make(12,12),make(0,1)[0]],continuation:'tok2'}:{items:make(24,5),continuation:''};
         }
         if(url.pathname.startsWith('/api/artwork'))data={url:''};
-        if(url.pathname.startsWith('/api/artist/'))data={name:'Artista de prueba',subscribers:'1 M',photo:'',top_songs:[],albums:[{title:'Álbum uno',year:'2024',browse_id:'MPREalbum0001',thumbnail:'logo_complete.png'},{title:'Álbum dos',year:'2023',browse_id:'MPREalbum0002',thumbnail:'logo_complete.png'}],singles:[{title:'Sencillo uno',year:'',browse_id:'MPREsingle001',thumbnail:'logo_complete.png'}]};
+        if(url.pathname.startsWith('/api/artist/'))data={name:'Artista de prueba',subscribers:'1 M',photo:'/foto-de-prueba-ausente.jpg',top_songs:[{...songs[0],duration:0},songs[1],songs[2]],songs_playlist:'artist-tracks-test',albums:[{title:'Álbum uno',year:'2024',browse_id:'MPREalbum0001',thumbnail:'logo_complete.png'},{title:'Álbum dos',year:'2023',browse_id:'MPREalbum0002',thumbnail:'logo_complete.png'}],singles:[{title:'Sencillo uno',year:'',browse_id:'MPREsingle001',thumbnail:'logo_complete.png'}]};
+        if(url.pathname==='/api/playlist/artist-tracks-test')data=songs;
         if(url.pathname==='/api/health')data={status:'ok',downloads_enabled:true,stream_blocked:false};
         if(url.pathname.startsWith('/api/cookies'))data={active:false};
         return route.fulfill({json:data});
@@ -94,7 +95,7 @@ const server=http.createServer(async(req,res)=>{
         assert(await page.locator('#track-context-menu').isVisible(),'The compact player menu stays open');
         assert(await page.locator('#ctx-download').isVisible(),'Download is available from the menu');
         assert(await page.locator('#ctx-play').isVisible(),'Play/Pause belongs to the player menu, as in Windows');
-        assert(await page.locator('#crossfade-menu-toggle').isVisible(),'Crossfade belongs to the player menu');
+        assert(!(await page.locator('#crossfade-menu-toggle').isVisible()),'Crossfade is disabled on Web');
         await page.keyboard.press('Escape');
         assert(!(await page.locator('#track-context-menu').isVisible()));
       }
@@ -115,6 +116,27 @@ const server=http.createServer(async(req,res)=>{
       await page.waitForFunction(()=>document.querySelectorAll('#artist-albums-row .album-card').length===2);
       const albumBoxes=await page.evaluate(()=>[...document.querySelectorAll('.album-card .album-cover')].map(image=>{const box=image.getBoundingClientRect();return {w:Math.round(box.width),h:Math.round(box.height)};}));
       assert(albumBoxes.length===3&&albumBoxes.every(box=>box.w>=100&&box.w<=220&&Math.abs(box.w-box.h)<=2),'Las portadas de álbum son cuadradas y de tamaño de tarjeta: '+JSON.stringify(albumBoxes));
+      await page.waitForFunction(() => {
+        const avatar = document.querySelector('#artist-avatar');
+        return avatar.getAttribute('src') === 'logo_complete.png' && avatar.naturalWidth > 0;
+      });
+      const artistLayout = await page.evaluate(() => {
+        const header = document.querySelector('.artist-page-header');
+        const portrait = document.querySelector('#artist-avatar').getBoundingClientRect();
+        const firstSong = document.querySelector('#artist-top-songs .row-item').getBoundingClientRect();
+        return { portrait: portrait.height, square: Math.abs(portrait.width - portrait.height) < 1,
+          fits: header.scrollWidth <= header.clientWidth + 1, firstSongTop: firstSong.top };
+      });
+      assert(artistLayout.square && artistLayout.portrait <= 168 && artistLayout.fits);
+      assert(artistLayout.firstSongTop < viewport.height, 'La primera canción se ve sin desplazar la página');
+      assert.equal(await page.locator('#artist-top-songs .row-duration').first().textContent(), '');
+      if (process.env.MUSICBOX_ARTIST_PREVIEW_DIR && [390, 1180].includes(viewport.width)) {
+        await fs.mkdir(process.env.MUSICBOX_ARTIST_PREVIEW_DIR, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.MUSICBOX_ARTIST_PREVIEW_DIR, `artista-web-${viewport.width}.png`) });
+      }
+      await page.getByRole('button', { name: 'Todas las canciones', exact: true }).click();
+      await page.getByRole('heading', { name: 'Todas las canciones', exact: true }).waitFor();
+      assert.equal(await page.locator('#artist-top-songs .row-item').count(), 4);
       await page.evaluate(async()=>{await loadPlaylistView((await storage.getAllPlaylists())[0]);});
       // Mientras carga una canción en línea: el botón cambia su icono por un spinner visible y la fila muestra otro (como en Windows).
       await page.evaluate(async({song})=>{
@@ -276,21 +298,35 @@ const server=http.createServer(async(req,res)=>{
       await page.locator('#ctx-move-playlist').click();
       assert.equal(await page.locator('#add-to-playlist-modal .modal-title').textContent(),'Mover a otra playlist');
       await page.locator('#playlists-picker-list .context-item').first().waitFor();
-      assert.deepEqual((await page.locator('#playlists-picker-list .context-item span').allTextContents()).map(text=>text.replace(/ \(\d+\)$/,'')),['Gym'],'The source playlist is not offered');
+      assert.deepEqual((await page.locator('#playlists-picker-list .context-item span').allTextContents()).map(text=>text.replace(/ \(\d+\)$/,'')),['Favoritos','Gym'],'The source playlist is not offered');
       await page.locator('#cancel-add-playlist-btn').click();
-      const moved=await page.evaluate(async()=>{
-        const realAll=storage.getAllPlaylists,realSave=storage.savePlaylist,saved=[],track=state.currentTrack;let removed=0;
-        storage.getAllPlaylists=async()=>[{id:'src',name:'Origen',tracks:[track]},{id:'dst',name:'Destino',tracks:[]}];
-        storage.savePlaylist=async playlist=>{saved.push(playlist);return playlist;};
-        try{
-          await openAddToPlaylistModal(track,Object.assign(async()=>{removed++;},{playlistId:'src'}));
-          const offered=[...document.querySelectorAll('#playlists-picker-list .context-item span')].map(node=>node.textContent);
-          document.querySelector('#playlists-picker-list .context-item').click();
-          await new Promise(resolve=>setTimeout(resolve,60));
-          return {offered,saved:saved.map(playlist=>[playlist.id,playlist.tracks.length]),removed};
-        }finally{storage.getAllPlaylists=realAll;storage.savePlaylist=realSave;}
+      await page.evaluate(async()=>{
+        const track={id:'verify00999',title:'Tema de traslado',thumbnail:'logo_complete.png'};
+        await storage.savePlaylist({id:'move-src',name:'Origen',tracks:[track]});
+        await storage.savePlaylist({id:'move-dst',name:'Destino',tracks:[track]});
+        await openAddToPlaylistModal(track,Object.assign(result=>{window.testMoveSource=result.source.tracks;},{playlistId:'move-src'}));
       });
-      assert.deepEqual(moved,{offered:['Destino (0)'],saved:[['dst',1]],removed:1},'Moving adds to the target and removes from the source');
+      const destination=page.locator('#playlists-picker-list').getByRole('button',{name:'Destino (1)',exact:true});
+      assert((await destination.locator('img').getAttribute('src')).includes('logo_complete.png'));
+      await destination.click();
+      await page.locator('#add-to-playlist-modal').waitFor({state:'hidden'});
+      assert.equal(await page.locator('.notice-text').textContent(),'Movida a «Destino»');
+      assert.deepEqual(await page.evaluate(async()=>{
+        const playlists=await storage.getAllPlaylists();
+        return [window.testMoveSource,playlists.find(row=>row.id==='move-src').tracks.length,
+          playlists.find(row=>row.id==='move-dst').tracks.map(row=>row.id)];
+      }),[[],0,['verify00999']],'Moving to a destination that already contains the song removes only the source membership');
+      await page.evaluate(async()=>{
+        const track={id:'verify00999',title:'Tema de traslado',thumbnail:'logo_complete.png'};
+        const favorites={id:'favorites',favorite:true},source={id:'move-dst'};
+        const moved=await storage.changePlaylistMembership(track,favorites,source);
+        if(!moved||!await storage.isFavorite(track.id))throw new Error('Moving to Favorites failed');
+        const restored=await storage.changePlaylistMembership(track,source,favorites);
+        if(!restored||await storage.isFavorite(track.id))throw new Error('Moving from Favorites failed');
+        const tx=storage.db.transaction('playlists','readwrite');
+        tx.objectStore('playlists').delete('move-src');tx.objectStore('playlists').delete('move-dst');
+        await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=reject;});
+      });
       const deleted=await page.evaluate(async()=>{
         const real={confirm:window.confirmAction,offline:storage.getOfflineTrack,remove:storage.removeOfflineTrack,all:storage.getAllPlaylists,save:storage.savePlaylist,fav:storage.isFavorite,view:state.activeView};
         const removed=[],saved=[];
@@ -307,7 +343,7 @@ const server=http.createServer(async(req,res)=>{
       assert.deepEqual(deleted,{online:{removed:['abcdefghijk'],saved:[]},local:{removed:['local-file-1'],saved:[['abcdefghijk']]}},
         'An online song keeps its playlists; an imported file leaves them');
       await page.evaluate(()=>openAddToPlaylistModal(state.currentTrack));
-      assert((await page.locator('#playlists-picker-list .playlist-picker-cover').first().getAttribute('src')).includes('logo_complete.png'),'Playlist chooser uses its real cover');
+      assert((await page.locator('#playlists-picker-list').getByRole('button',{name:/^Chill/}).locator('img').getAttribute('src')).includes('logo_complete.png'),'Playlist chooser uses its real cover');
       await page.locator('#cancel-add-playlist-btn').click();
       await page.evaluate(async()=>{await loadLibraryView('songs');await locatePlayingTrack();});
       assert.equal(await page.locator('.library-heading h1').textContent(),'Chill','Current song restores its source playlist');
@@ -398,9 +434,7 @@ const server=http.createServer(async(req,res)=>{
       await page.waitForTimeout(380);
       assert(await page.evaluate(()=>document.body.classList.contains('player-expanded')),'Escape restores artwork before closing the player');
       assert(Math.abs((await page.locator('.now-playing-cover-wrap').boundingBox()).width-coverBefore.width)<2,'Artwork restores its original frame');
-      await page.evaluate(()=>{state.crossfadeSeconds=7;setWebCrossfadeEnabled(false);setWebCrossfadeEnabled(true);});
-      assert.equal(await page.evaluate(()=>state.crossfadeSeconds),7,'Quick crossfade toggle preserves duration');
-      await page.evaluate(()=>setWebCrossfadeEnabled(false));
+      await page.evaluate(()=>setWebCrossfadeEnabled());
       await page.evaluate(()=>renderLyrics({lines:[]}));await page.waitForTimeout(280);
       assert(!(await page.locator('.mobile-player-modes button').nth(2).evaluate(node=>node.classList.contains('mode-unavailable'))),'A brief absence does not make the lyrics chip blink away');
       await page.waitForFunction(()=>document.querySelectorAll('.mobile-player-modes button')[2].classList.contains('mode-unavailable'),null,{timeout:4000});
@@ -439,7 +473,9 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await page.locator('[data-track-id="stress00499"]').count(),1,'A far-away current track can be revealed');
       if(viewport.width===1180){
         carouselFixture=true;
-        await page.locator('#close-lyrics-btn').click();
+        if (await page.locator('#close-lyrics-btn').isVisible()) {
+          await page.locator('#close-lyrics-btn').click();
+        }
         await page.evaluate(async song=>{
           await storage.savePlaylist({id:'carousel-test',name:'Prueba de sugerencias',tracks:[song]});
           await loadPlaylistView((await storage.getAllPlaylists()).find(playlist=>playlist.id==='carousel-test'));
@@ -487,40 +523,26 @@ const server=http.createServer(async(req,res)=>{
         await page.waitForFunction(()=>state.isPlaying && audio.currentTime>.1);
         assert.equal(normalStreamRequests,2,'An online song uses the MusicBox stream and retries one server failure');
         assert.equal(await page.locator('iframe').count(),0,'Normal audio does not create a YouTube iframe');
-        await page.evaluate(async({songs})=>{
-          state.autoplayEnabled=false;state.crossfadeSeconds=3;
-          state.queue=[songs[0],{...songs[1],id:'slowTest001'}];state.queueIndex=0;await playTrack(state.queue[0],true);
-        },{songs});
-        await page.waitForFunction(()=>audio.readyState>=3&&preparedNext!==null);
-        assert(await page.evaluate(()=>audio.currentTime<10),'Streaming preload starts near the beginning of the current song');
-        await page.evaluate(async()=>{audio.currentTime=58;await prepareWebFade();});
-        assert(await page.evaluate(()=>state.queueIndex===0&&!outgoingAudio&&!audio.paused),'Slow next stream does not interrupt the current song or start a silent fade');
         releaseSlow();
-        await page.evaluate(async({songs})=>{state.autoplayEnabled=false;state.crossfadeSeconds=3;state.queue=songs.slice(0,2);state.queueIndex=0;await playTrack(state.queue[0],true);},{songs});
+        await page.evaluate(async({songs})=>{
+          state.autoplayEnabled=false;
+          setWebCrossfadeEnabled(true);
+          state.queue=songs.slice(0,2);state.queueIndex=0;
+          await playTrack(state.queue[0],true);
+        },{songs});
         await page.waitForFunction(()=>audio.readyState>=3&&state.isPlaying);
         await page.evaluate(async()=>{audio.currentTime=55;await prepareWebFade();});
-        await page.waitForFunction(()=>preparedNext?.media.readyState>=3);
-        const fallback=await page.evaluate(async()=>{
-          const playing=audio;preparedNext.media.play=()=>Promise.reject(new Error('Synthetic next-player failure'));
-          audio.currentTime=58;await prepareWebFade();
-          return audio===playing&&state.queueIndex===0&&!audio.paused&&outgoingAudio===null;
-        });
-        assert(fallback,'An unavailable next player preserves the current audio and queue index');
-        await page.evaluate(async()=>{audio.currentTime=55;await prepareWebFade();});
-        await page.waitForFunction(()=>preparedNext?.media.readyState>=3);
-        await page.evaluate(async()=>{audio.currentTime=58;await prepareWebFade();});
-        await page.waitForFunction(()=>outgoingAudio!==null&&state.queueIndex===1);
-        const gains=await page.evaluate(()=>({sum:audio.volume+outgoingAudio.volume,target:state.isMuted?0:state.volume}));
-        assert(Math.abs(gains.sum-gains.target)<.01,'Crossfade keeps complementary gain');
+        assert.deepEqual(await page.evaluate(()=>({
+          crossfade:state.crossfadeSeconds,
+          prepared:preparedNext,
+          outgoing:outgoingAudio,
+          index:state.queueIndex,
+          paused:audio.paused
+        })),{crossfade:0,prepared:null,outgoing:null,index:0,paused:false},'Web keeps crossfade disabled without interrupting playback');
         await page.evaluate(()=>seekTo(10));
-        assert.equal(await page.evaluate(()=>outgoingAudio===null&&preparedNext===null),true,'Seek cancels outgoing audio');
-        await page.evaluate(async()=>{state.queueIndex=0;await playTrack(state.queue[0],true);});
-        await page.waitForFunction(()=>audio.readyState>=3&&state.isPlaying);
-        await page.evaluate(async()=>{audio.currentTime=55;await prepareWebFade();});
-        await page.waitForFunction(()=>preparedNext?.media.readyState>=3);
-        await page.evaluate(async()=>{audio.currentTime=58;await prepareWebFade();audio.pause();});
-        await page.waitForFunction(()=>outgoingAudio===null);
-        assert(await page.evaluate(()=>audio.paused),'Pause releases the outgoing engine without relying on animation frames');
+        assert.equal(await page.evaluate(()=>outgoingAudio===null&&preparedNext===null),true,'Seek keeps single active engine');
+        await page.evaluate(()=>audio.pause());
+        assert(await page.evaluate(()=>audio.paused),'Pause stops active engine cleanly');
       }
       assert.deepEqual(errors,[],`No JavaScript errors at ${viewport.width}`);
       if(viewport.width===390){

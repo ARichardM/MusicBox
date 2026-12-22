@@ -26,7 +26,7 @@ import cl.arichard.descargador.model.SearchResult;
  */
 public class RecommendationEngine {
     public static final int SEED_COUNT = 4;
-    public static final int PER_SEED = 15;
+    public static final int PER_SEED = 30;
     public static final int MAX_SONGS = 20;
     public static final int MAX_ARTISTS = 8;
     public static final int MAX_SECONDS = 600;
@@ -70,10 +70,59 @@ public class RecommendationEngine {
         public final List<String> artists;
         /** seeds, queries, trending u offline. */
         public final String mode;
+        public final List<Mix> mixes;
+        public final List<SearchResult> weeklyPool;
         public Result(List<SearchResult> songs, List<String> artists, String mode) {
+            this(songs, artists, mode, java.util.Collections.emptyList(), java.util.Collections.emptyList());
+        }
+        Result(List<SearchResult> songs, List<String> artists, String mode, List<Mix> mixes, List<SearchResult> weeklyPool) {
             this.songs = songs; this.artists = artists; this.mode = mode;
+            this.mixes = mixes;
+            this.weeklyPool = weeklyPool;
         }
         public boolean isEmpty() { return songs.isEmpty(); }
+    }
+
+    public static final class Mix {
+        public final String seed;
+        /** Artista principal de la semilla; vacío si la lista relacionada no la incluye. */
+        public final String artist;
+        public final List<SearchResult> tracks;
+        Mix(String seed, String artist, List<SearchResult> tracks) { this.seed = seed; this.artist = artist; this.tracks = tracks; }
+        public String label() { return artist.isEmpty() ? seed : artist; }
+    }
+
+    public static final int QUICK_MIXES = 4;
+
+    public static long mixWeek(long time) {
+        return Math.floorDiv(time + 3L * 86400000, 7L * 86400000);
+    }
+
+    public static List<SearchResult> weeklySelection(List<SearchResult> pool, long week) {
+        if (pool.isEmpty()) return java.util.Collections.emptyList();
+        int start = (int) Math.floorMod(week * 13, (long) pool.size());
+        List<SearchResult> tracks = new ArrayList<>();
+        for (int i = 0; i < Math.min(24, pool.size()); i++) tracks.add(pool.get((start + i) % pool.size()));
+        return tracks;
+    }
+
+    public synchronized List<SearchResult> weeklyMix(String account, List<SearchResult> pool, long week) {
+        String key = "weekly:" + account;
+        Map<String, Cached> snapshot = new HashMap<>();
+        try {
+            if (prefs != null) parse(prefs.getString(key, "{}"), snapshot);
+            Cached saved = snapshot.get(key);
+            if (saved != null && saved.at == week) return saved.result.songs;
+            List<SearchResult> tracks = weeklySelection(pool, week);
+            if (!tracks.isEmpty() && prefs != null) {
+                snapshot.put(key, new Cached(week, new Result(tracks, java.util.Collections.emptyList(), "seeds")));
+                prefs.edit().putString(key, serialize(snapshot).toString()).apply();
+            }
+            return tracks;
+        } catch (org.json.JSONException invalidCache) {
+            if (prefs != null) prefs.edit().remove(key).apply();
+            return weeklySelection(pool, week);
+        }
     }
 
     private static final class Cached {
@@ -181,6 +230,7 @@ public class RecommendationEngine {
         if (cached != null && !fresh && clock.now() - cached.at < CACHE_MS) return cached.result;
 
         List<Weighted> lists = new ArrayList<>();
+        List<Mix> mixes = new ArrayList<>();
         Set<String> excludeIds = new HashSet<>();
         List<String> excludeTitles = new ArrayList<>(knownTitles);
         if (mode.equals("seeds")) {
@@ -189,7 +239,21 @@ public class RecommendationEngine {
                 excludeIds.add(seed.videoId());
                 excludeTitles.add(seed.title);
                 List<SearchResult> entries = safeRelated(seed.videoId());
-                if (!entries.isEmpty()) lists.add(new Weighted(seed.score / top, entries));
+                if (!entries.isEmpty()) {
+                    lists.add(new Weighted(seed.score / top, entries));
+                    List<SearchResult> tracks = combine(java.util.Collections.singletonList(new Weighted(1, entries)),
+                            java.util.Collections.emptySet(), java.util.Collections.emptyList(), 30, mode).songs;
+                    String artist = "";
+                    for (SearchResult entry : entries) if (seed.videoId().equals(entry.getId())) {
+                        List<String> names = splitArtists(artistName(entry));
+                        if (!names.isEmpty()) artist = names.get(0);
+                        break;
+                    }
+                    Mix mix = new Mix(seed.title, artist, tracks);
+                    boolean repeated = false;
+                    for (Mix other : mixes) repeated |= other.label().equalsIgnoreCase(mix.label());
+                    if (mixes.size() < QUICK_MIXES && tracks.size() >= 3 && !repeated) mixes.add(mix);
+                }
             }
         } else {
             List<String> queries = mode.equals("queries")
@@ -207,7 +271,10 @@ public class RecommendationEngine {
         Set<String> known = new HashSet<>();
         for (Weighted list : lists) for (SearchResult entry : list.entries) if (knownId.test(entry.getId())) known.add(entry.getId());
         excludeIds.addAll(known);
-        Result result = combine(lists, excludeIds, excludeTitles, MAX_SONGS, mode);
+        Result recommended = combine(lists, excludeIds, excludeTitles, MAX_SONGS, mode);
+        List<SearchResult> weekly = mode.equals("seeds") ? combine(lists, excludeIds, excludeTitles, 90, mode).songs
+                : java.util.Collections.emptyList();
+        Result result = new Result(recommended.songs, recommended.artists, mode, mixes, weekly);
         cache.put(signature, new Cached(clock.now(), result));
         trim();
         save();

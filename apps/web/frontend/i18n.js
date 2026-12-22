@@ -37,7 +37,26 @@ Object.assign(MUSICBOX_EN, {
   'Genera un código nuevo para continuar.':'Generate a new code to continue.',
   'Listo. Entrando…':'Done. Signing in…',
   'Continuar como invitado':'Continue as guest',
-  'A continuación':'Up next'
+  'A continuación':'Up next',
+  'Favoritos':'Favorites',
+  'Movida a «{name}»':'Moved to “{name}”',
+  'Agregada a «{name}»':'Added to “{name}”',
+  'Ya estaba en «{name}»':'Already in “{name}”',
+  'No se pudo mover la canción.':'Could not move the song.',
+  'No se pudo agregar la canción.':'Could not add the song.',
+  'Hecho para ti':'Made for you',
+  'Mixes rápidos':'Quick mixes',
+  'Vuelve a escuchar':'Listen again',
+  'Tu mix semanal':'Your weekly mix',
+  'Tus más escuchadas':'Your most played',
+  'Lo que más reproduces':'What you play the most',
+  'Las canciones que marcaste':'Songs you liked',
+  'Descubrimientos nuevos cada lunes':'New discoveries every Monday',
+  'Canciones parecidas':'Similar songs',
+  '{artist} y artistas similares':'{artist} and similar artists',
+  'Mix de {artist}':'{artist} Mix',
+  '1 canción':'1 song',
+  '{count} canciones':'{count} songs'
 });
 window.translateText = function(text) {
   const lang = typeof state !== 'undefined' ? (state.language === 'auto' ? (navigator.language || 'es').slice(0, 2) : state.language) : 'es';

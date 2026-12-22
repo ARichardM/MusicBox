@@ -88,6 +88,9 @@ public class PlaylistSearchRenderingDeviceTest {
                 state.results = new ArrayList<>(Collections.singletonList(new SearchResult(
                         "abcdefghijk", "Way Too Self Aware", "Ian Asher", 157, "", "")));
                 state.searchLoading = false;
+                // Igual que la app al empezar otra búsqueda: la real pudo dejar pedida otra página.
+                state.hasMoreResults = false;
+                state.loadingMore = false;
                 state.searchStatus = "1 resultado";
                 state.changed();
                 invoke(activity, "refreshDiscoveryContent", new Class<?>[0]);
@@ -191,7 +194,8 @@ public class PlaylistSearchRenderingDeviceTest {
                 invoke(current, "triggerSearchOrDownload", new Class<?>[]{String.class}, "MusicBox scroll verification");
                 return current.findViewById(R.id.recyclerSearchResults);
             });
-            waitFor(() -> main(() -> rows.isShown() && rows.getAdapter().getItemCount() == 20));
+            // La segunda página puede pedirse antes de desplazar: entonces ya hay 20 resultados y la fila de carga.
+            waitFor(() -> main(() -> rows.isShown() && rows.getAdapter().getItemCount() >= 20));
             UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
             Rect bounds = device.wait(Until.findObject(By.res(context.getPackageName(), "recyclerSearchResults")), 5000)
                     .getVisibleBounds();

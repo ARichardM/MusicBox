@@ -24,6 +24,7 @@ ModalBackdrop 1.0 ModalBackdrop.qml
 PreviewBar 1.0 PreviewBar.qml
 QueuePanel 1.0 QueuePanel.qml
 PlaylistSuggestions 1.0 PlaylistSuggestions.qml
+PlaylistPicker 1.0 PlaylistPicker.qml
 HomeSkeleton 1.0 HomeSkeleton.qml
 ImportLinkDialog 1.0 ImportLinkDialog.qml
 AlternativesDialog 1.0 AlternativesDialog.qml

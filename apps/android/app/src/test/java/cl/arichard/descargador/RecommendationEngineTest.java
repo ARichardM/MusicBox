@@ -188,4 +188,33 @@ public class RecommendationEngineTest {
         reopened.compute(stats, id -> false, Collections.emptyList(), Collections.emptyList(), clock);
         assertEquals(calls, relatedCalls.size());
     }
+    @Test public void quickMixesAreNamedByArtistNeverRepeatOneAndWeeklyPoolSkipsSeeds() {
+        RecommendationEngine.Fetcher byArtist = new RecommendationEngine.Fetcher() {
+            @Override public List<SearchResult> related(String videoId) {
+                String artist = videoId.equals("c") ? "Coldplay" : "Taylor Swift - Topic";
+                List<SearchResult> list = new ArrayList<>();
+                list.add(entry(videoId, "Semilla " + videoId, artist, 200));
+                for (int i = 0; i < 5; i++) list.add(entry(videoId + "-" + i));
+                return list;
+            }
+            @Override public List<SearchResult> search(String query) { return Collections.emptyList(); }
+        };
+        play("a", 5, clock);
+        play("b", 4, clock);
+        play("c", 3, clock);
+        RecommendationEngine.Result result = new RecommendationEngine(byArtist, () -> clock, null)
+                .compute(stats, id -> false, Collections.emptyList(), Collections.emptyList(), clock);
+        List<String> labels = new ArrayList<>();
+        for (RecommendationEngine.Mix mix : result.mixes) labels.add(mix.label());
+        assertEquals(Arrays.asList("Taylor Swift", "Coldplay"), labels);
+        assertEquals("a", result.mixes.get(0).tracks.get(0).getId());
+        assertFalse(result.weeklyPool.isEmpty());
+        for (SearchResult song : result.weeklyPool) assertFalse(Arrays.asList("a", "b", "c").contains(song.getId()));
+    }
+
+    @Test public void weeklyMixRotatesOnMondayUtc() {
+        long sunday = java.time.Instant.parse("2026-12-20T23:59:00Z").toEpochMilli();
+        long monday = java.time.Instant.parse("2026-12-21T00:00:00Z").toEpochMilli();
+        assertEquals(RecommendationEngine.mixWeek(sunday) + 1, RecommendationEngine.mixWeek(monday));
+    }
 }

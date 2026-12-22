@@ -18,7 +18,7 @@ import java.util.List;
 /** A bounded, asynchronously loaded cover mosaic ranked by actual playback history. */
 public class CoverCollageView extends FrameLayout {
     private final List<ImageView> covers = new ArrayList<>();
-    private String renderedSignature = "";
+    private String renderedSignature;
 
     public CoverCollageView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -31,8 +31,22 @@ public class CoverCollageView extends FrameLayout {
     }
 
     public void setSongs(List<Song> songs) {
+        if (songs == null) {
+            if ("placeholder".equals(renderedSignature)) return;
+            renderedSignature = "placeholder";
+            removeAllViews();
+            covers.clear();
+            setBackgroundResource(cl.arichard.descargador.R.drawable.bg_cover_fallback);
+            ImageView icon = new ImageView(getContext());
+            icon.setImageResource(cl.arichard.descargador.R.drawable.ic_playlist);
+            icon.setColorFilter(0xFFFFFFFF);
+            int size = Math.round(24 * getResources().getDisplayMetrics().density);
+            addView(icon, new LayoutParams(size, size, Gravity.CENTER));
+            setContentDescription(null);
+            return;
+        }
         List<Song> top = SearchHistoryManager.getInstance(getContext()).getTopPlayed(songs, 4);
-        if (songs != null) for (Song song : songs) {
+        for (Song song : songs) {
             if (top.size() == 4) break;
             boolean present = false;
             for (Song selected : top) if (selected.getPath().equals(song.getPath())) { present = true; break; }

@@ -8,7 +8,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QSettings
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QApplication
 
@@ -28,6 +28,8 @@ class FakeSettings:
     def setValue(self, key, value): self.values[key] = value
     def value(self, key, default=None, type=None): return self.values.get(key, default)
     def remove(self, key): self.values.pop(key, None)
+    def sync(self): pass
+    def status(self): return QSettings.Status.NoError
 
 
 def make_bridge():
@@ -38,6 +40,7 @@ def make_bridge():
     bridge._user = {}
     bridge._online_tracks = identity.normalize_online_tracks(ANDROID_TRACKS)
     bridge._online_favorites_meta = {}
+    bridge._entry_added_at = {}
     bridge._favorites = {"youtube:n0vo-mLGe6I", "C:/m/Luis_Jara_-_No_sabia_Video_Oficial_HD.mp3", "youtube:zTDeEJyCmNA"}
     bridge._playlists = {"Favoritos": ["youtube:n0vo-mLGe6I", "C:/m/Luis_Jara_-_No_sabia_Video_Oficial_HD.mp3", "youtube:zTDeEJyCmNA"]}
     bridge._auto_download_playlists = {"Favoritos"}
@@ -78,6 +81,7 @@ class PlaylistIdentityTest(unittest.TestCase):
         bridge = make_bridge()
         bridge._apply_library_view = mock.Mock()
         bridge._show_notice = mock.Mock()
+        bridge._schedule_cloud_save = mock.Mock()
         bridge._playlists = {"Origen": ["youtube:n0vo-mLGe6I"], "Destino": [],
                              "Otra": ["youtube:n0vo-mLGe6I"]}
         track = dict(bridge._online_tracks["youtube:n0vo-mLGe6I"], playlistKey="youtube:n0vo-mLGe6I")
@@ -86,6 +90,8 @@ class PlaylistIdentityTest(unittest.TestCase):
         self.assertEqual(bridge._playlists["Destino"], ["youtube:n0vo-mLGe6I"])
         self.assertEqual(bridge._playlists["Otra"], ["youtube:n0vo-mLGe6I"])
         self.assertIn("youtube:n0vo-mLGe6I", bridge._online_tracks)
+        bridge._schedule_cloud_save.assert_called_once()
+        bridge._show_notice.assert_called_once_with("Movida a «Destino»", kind="info")
         bridge._playlists["Origen"] = ["youtube:n0vo-mLGe6I"]
         self.assertTrue(bridge.moveTrackToPlaylist("Origen", "Destino", track))
         self.assertEqual(len(bridge._playlists["Destino"]), 1)
@@ -126,11 +132,48 @@ class PlaylistIdentityTest(unittest.TestCase):
         self.assertFalse(local.get("web"))
 
     def test_auto_download_only_fetches_what_is_missing_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = make_bridge()
+            path = Path(directory) / "Luis Jara - No sabia Video Oficial HD.mp3"
+            path.touch()
+            bridge._library_all[0]["path"] = str(path)
+            bridge._playlists["Favoritos"][1] = str(path)
+            bridge._favorites = set(bridge._playlists["Favoritos"])
+            bridge._unify_playlists()
+            bridge._reconcile_auto_downloads()
+            bridge._reconcile_auto_downloads()
+            self.assertEqual(bridge.downloaded, ["zTDeEJyCmNA"])
+
+    def test_badge_and_auto_download_require_matching_id_and_existing_file(self):
         bridge = make_bridge()
-        bridge._unify_playlists()
-        bridge._reconcile_auto_downloads()
-        bridge._reconcile_auto_downloads()
-        self.assertEqual(bridge.downloaded, ["zTDeEJyCmNA"])
+        video_id = "n0vo-mLGe6I"
+        entry = identity.entry_for(video_id)
+        bridge._playlists = {"Favoritos": [entry]}
+        title = bridge._online_tracks[entry]["title"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / f"[{video_id}]"
+            root.mkdir()
+            unrelated = root / f"Cover {video_id} [zTDeEJyCmNA].mp3"
+            unrelated.touch()
+            download = root / f"Escogida [{video_id}].mp3"
+            bridge._library_all = [
+                {"path": str(unrelated), "title": title},
+                {"path": str(download), "title": title},
+            ]
+            bridge._unify_playlists()
+            item = {"id": video_id, "title": title}
+            bridge._mark_local(item, video_id)
+            self.assertFalse(item["downloaded"])
+            self.assertEqual([item["id"] for item in bridge._missing_tracks(["Favoritos"])], [video_id])
+
+            download.touch()
+            bridge._mark_local(item, video_id)
+            self.assertTrue(item["downloaded"])
+            self.assertFalse(bridge._missing_tracks(["Favoritos"]))
+
+            download.unlink()
+            bridge._mark_local(item, video_id)
+            self.assertFalse(item["downloaded"])
 
     def test_auto_download_groups_a_large_playlist_into_one_submission(self):
         bridge = make_bridge()
@@ -211,17 +254,21 @@ class LinkLocalSongsTest(unittest.TestCase):
         self.assertEqual([str(root) for root in bridge.saved_roots], [str(__import__("pathlib").Path("C:/m"))])
 
     def test_search_results_show_the_folder_mark_when_the_file_comes_from_a_folder(self):
-        bridge = self.make()
-        bridge.linkLocalSongs("Lista", [dict(self.ITEM)], False, "")
-        bridge._unify_playlists()
-        result = {"id": "abcDEF12345", "title": "Un título muy distinto"}
-        bridge._mark_local(result, result["id"], result["title"])
-        self.assertTrue(result["downloaded"])
-        self.assertTrue(result["fromFolder"])
-        other = {"id": "zzzzzzzzzzz", "title": "Nada que ver"}
-        bridge._mark_local(other, other["id"], other["title"])
-        self.assertFalse(other["downloaded"])
-        self.assertFalse(other["fromFolder"])
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = self.make()
+            path = Path(directory) / "archivo_sin_parecido.mp3"
+            path.touch()
+            bridge._library_all[0]["path"] = str(path)
+            bridge.linkLocalSongs("Lista", [dict(self.ITEM, path=str(path))], False, "")
+            bridge._unify_playlists()
+            result = {"id": "abcDEF12345", "title": "Un título muy distinto"}
+            bridge._mark_local(result, result["id"])
+            self.assertTrue(result["downloaded"])
+            self.assertTrue(result["fromFolder"])
+            other = {"id": "zzzzzzzzzzz", "title": "Nada que ver"}
+            bridge._mark_local(other, other["id"])
+            self.assertFalse(other["downloaded"])
+            self.assertFalse(other["fromFolder"])
 
 
 class ShuffleToggleTest(unittest.TestCase):

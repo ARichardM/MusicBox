@@ -109,4 +109,32 @@ public class PlaylistSyncTest {
         assertTrue(PlaylistSync.same(merged,PlaylistSync.merge(base,pc,phone)));
     }
 
+    @Test public void moveSurvivesLegacyAliasesAndAnUnrelatedConcurrentAddition() throws Exception {
+        JSONObject base = new JSONObject("{playlists:{source:['/music/fixture.mp3'],target:[]},"
+                + "onlineTracks:{abcDEF12345:{title:'Fixture'}}}");
+        JSONObject phone = new JSONObject("{playlists:{source:[],target:['youtube:abcDEF12345']}}");
+        JSONObject desktop = new JSONObject("{playlists:{source:['abcDEF12345','C:/Music/other.mp3'],target:[]}}");
+        java.util.Map<String, String> aliases = java.util.Collections.singletonMap("/music/fixture.mp3", "abcDEF12345");
+
+        JSONObject merged = PlaylistSync.merge(base, phone, desktop, aliases);
+
+        JSONObject lists = merged.getJSONObject("playlists");
+        assertTrue(PlaylistSync.same(new JSONArray("['C:/Music/other.mp3']"), lists.getJSONArray("source")));
+        assertTrue(PlaylistSync.same(new JSONArray("['youtube:abcDEF12345']"), lists.getJSONArray("target")));
+        assertTrue(PlaylistSync.same(merged, PlaylistSync.merge(phone, phone, merged, aliases)));
+    }
+
+    @Test public void transactionResultCanBeRebasedWithEditsMadeAfterSending() throws Exception {
+        JSONObject sent = new JSONObject("{playlists:{source:[],target:['youtube:abcDEF12345']}}");
+        JSONObject current = new JSONObject("{playlists:{source:[],target:[],next:['youtube:abcDEF12345']}}");
+        JSONObject confirmed = new JSONObject("{playlists:{source:['youtube:concurrent2'],target:['abcDEF12345']},"
+                + "onlineTracks:{abcDEF12345:{title:'Fixture'}}}");
+
+        JSONObject reconciled = PlaylistSync.merge(sent, current, confirmed).getJSONObject("playlists");
+
+        assertEquals("youtube:concurrent2", reconciled.getJSONArray("source").getString(0));
+        assertEquals(0, reconciled.getJSONArray("target").length());
+        assertEquals("youtube:abcDEF12345", reconciled.getJSONArray("next").getString(0));
+    }
+
 }

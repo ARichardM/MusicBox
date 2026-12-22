@@ -163,7 +163,7 @@
       if (!this._player) {
         this._player = new YT.Player(this._host, {
           width: '100%', height: '100%',
-          playerVars: { autoplay: 0, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0 },
+          playerVars: { autoplay: 0, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0, origin: location.origin },
           events: {
             onReady: () => { this._ready = true; this._cue(); },
             onStateChange: (event) => this._stateChanged(event.data),

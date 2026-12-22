@@ -212,6 +212,16 @@ class MusicBoxStorage {
     });
   }
 
+  async readLibrary() {
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction(["playlists", "favorites"], "readonly");
+      const playlists = transaction.objectStore("playlists").getAll();
+      const favorites = transaction.objectStore("favorites").getAll();
+      transaction.oncomplete = () => resolve([playlists.result, favorites.result]);
+      transaction.onerror = transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
   async savePlaylist(playlist) {
     return new Promise((resolve, reject) => {
       const tx = this.db.transaction("playlists", "readwrite");
@@ -233,6 +243,75 @@ class MusicBoxStorage {
       };
       tx.oncomplete = () => { resolve(playlist); scheduleCloudSave(); window.scheduleSidebarPlaylistsRefresh?.(); };
       tx.onerror = tx.onabort = reject;
+    });
+  }
+
+  async changePlaylistMembership(track, destination, source = null) {
+    if (!track?.id || !destination || (source && source.id === destination.id)) return null;
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction(["playlists", "favorites"], "readwrite");
+      const playlists = transaction.objectStore("playlists");
+      const favorites = transaction.objectStore("favorites");
+      const targetRequest = destination.favorite ? favorites.get(track.id) : playlists.get(destination.id);
+      const sourceRequest = source && (source.favorite ? favorites.get(track.id) : playlists.get(source.id));
+      let result = null;
+      let applied = false;
+
+      function apply() {
+        if (applied || targetRequest.readyState !== "done" || (sourceRequest && sourceRequest.readyState !== "done")) return;
+        applied = true;
+        const currentTarget = targetRequest.result;
+        const currentSource = sourceRequest?.result;
+        if (!destination.favorite && !currentTarget) return;
+        const originTrack = source?.favorite ? currentSource : currentSource?.tracks?.find(row => row.id === track.id);
+        if (source && !originTrack) return;
+
+        const targetTrack = destination.favorite ? currentTarget : currentTarget.tracks?.find(row => row.id === track.id);
+        const key = MusicBoxCore.entryKey(track.id);
+        const now = Date.now();
+        if (!targetTrack) {
+          if (destination.favorite) {
+            favorites.put({ ...(originTrack || track), addedAt: now });
+          } else {
+            currentTarget.tracks = [...(currentTarget.tracks || []), originTrack || track];
+            currentTarget.entryAddedAt = { ...currentTarget.entryAddedAt, [key]: now };
+            playlists.put(currentTarget);
+          }
+        }
+
+        if (source?.favorite) {
+          favorites.delete(track.id);
+        } else if (source) {
+          currentSource.tracks = currentSource.tracks.filter(row => row.id !== track.id);
+          if (currentSource.entryAddedAt) delete currentSource.entryAddedAt[key];
+          playlists.put(currentSource);
+        }
+        result = { added: !targetTrack, source: currentSource, autoDownload: !!currentTarget?.autoDownload };
+      }
+
+      targetRequest.onsuccess = apply;
+      if (sourceRequest) sourceRequest.onsuccess = apply;
+      transaction.oncomplete = () => {
+        if (result && (source || result.added)) {
+          scheduleCloudSave();
+          window.scheduleSidebarPlaylistsRefresh?.();
+        }
+        resolve(result);
+      };
+      transaction.onerror = transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  async removeFavorite(id) {
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction("favorites", "readwrite");
+      transaction.objectStore("favorites").delete(id);
+      transaction.oncomplete = () => {
+        scheduleCloudSave();
+        window.scheduleSidebarPlaylistsRefresh?.();
+        resolve();
+      };
+      transaction.onerror = transaction.onabort = () => reject(transaction.error);
     });
   }
 }
@@ -289,7 +368,17 @@ function setWebDownloadsEnabled(enabled) {
 let revocationUnsubscribe = null;
 const webDeviceId = localStorage.getItem('musicbox_web_device') || ('web_' + crypto.randomUUID().replaceAll('-', ''));
 localStorage.setItem('musicbox_web_device', webDeviceId);
-function sessionStartedAt(user) { return state.user?.uid === user.uid ? state.user.signedInAt || Date.now() : Date.now(); }
+let loginControlsReady = false;
+let updateQrVisibility = () => {};
+let signingOut = false;
+let interactiveLogin = false;
+let queuedQrApproval = null;
+
+function sessionStartedAt(user) {
+  const lastSignIn = Date.parse(user.metadata?.lastSignInTime);
+  if (Number.isFinite(lastSignIn)) return lastSignIn;
+  return state.user?.uid === user.uid ? state.user.signedInAt || Date.now() : Date.now();
+}
 let applyingCloud = false;
 let playbackGeneration = 0;
 let searchGeneration = 0;
@@ -306,7 +395,7 @@ function recordPlayback() {
 }
 function scheduleCloudSave() {
   if (state.user?.authenticated && state.user.uid) localStorage.setItem('musicbox_pending_prefs:' + state.user.uid, JSON.stringify(dirtyPreferences));
-  if (applyingCloud || !cloudBase || !state.user?.authenticated) return;
+  if (!cloudBase || !state.user?.authenticated || signingOut) return;
   clearTimeout(cloudSaveTimer);
   cloudSaveTimer = setTimeout(pushStateToFirestore, 600);
 }
@@ -452,6 +541,7 @@ let firebaseListenersAttached = false;
 let cloudSyncInFlight = null;
 let lastCloudSyncAt = 0;
 let cloudRetryTimer = null;
+let firebaseConfigRequest = null;
 
 function initFirebase() {
   const firebaseConfig = window.MUSICBOX_FIREBASE_CONFIG;
@@ -460,7 +550,6 @@ function initFirebase() {
       fbApp = firebase.initializeApp(firebaseConfig);
       fbAuth = firebase.auth();
       fbDb = firebase.firestore();
-      console.log("[MusicBox] Firebase inicializado con éxito");
     } catch (e) {
       console.error("[MusicBox] Error al inicializar Firebase:", e);
     }
@@ -471,18 +560,46 @@ async function ensureFirebaseReady() {
   initFirebase();
   if (fbAuth) return true;
   if (verificationMode) return false;
-  try {
-    const res = await fetch(apiUrl("runtime-config.js") + "?t=" + Date.now(), { cache: "no-store" });
-    if (res.ok) {
-      const code = await res.text();
-      const match = code.match(/MUSICBOX_FIREBASE_CONFIG\s*=\s*(\{[\s\S]*?\})\s*;?/);
-      if (match) {
-        window.MUSICBOX_FIREBASE_CONFIG = JSON.parse(match[1]);
-        initFirebase();
+  if (!firebaseConfigRequest) {
+    firebaseConfigRequest = (async () => {
+      try {
+        const res = await fetch(apiUrl("runtime-config.js") + "?t=" + Date.now(), {
+          cache: "no-store", signal: AbortSignal.timeout(8000)
+        });
+        if (res.ok) {
+          const code = await res.text();
+          const match = code.match(/MUSICBOX_FIREBASE_CONFIG\s*=\s*(\{[\s\S]*?\})\s*;?/);
+          if (match) {
+            window.MUSICBOX_FIREBASE_CONFIG = JSON.parse(match[1]);
+            initFirebase();
+          }
+        }
+      } catch (_) {
+        // El siguiente intento vuelve a comprobar la configuración.
+      } finally {
+        firebaseConfigRequest = null;
       }
-    }
-  } catch (_) {}
-  return !!fbAuth;
+      return !!fbAuth;
+    })();
+  }
+  return firebaseConfigRequest;
+}
+
+async function acceptFirebaseUser(fbUser, welcome = false) {
+  if (signingOut || !fbUser || fbAuth.currentUser?.uid !== fbUser.uid) return;
+  const user = {
+    uid: fbUser.uid,
+    name: fbUser.displayName || fbUser.email,
+    email: fbUser.email,
+    photo: fbUser.photoURL || "",
+    authenticated: true,
+    signedInAt: sessionStartedAt(fbUser)
+  };
+  state.user = user;
+  localStorage.setItem("musicbox_user", JSON.stringify(user));
+  checkAuthSession();
+  if (welcome) showToast(`Bienvenido, ${user.name}`);
+  await syncWithFirestore(user.uid);
 }
 
 function triggerCloudResyncIfNeeded(force = false) {
@@ -508,57 +625,25 @@ async function setupFirebaseAuthListeners() {
 
   // Manejar retorno de redirect en caso de que popup haya sido bloqueado
   fbAuth.getRedirectResult().then(async (result) => {
-    if (result && result.user) {
-      const fbUser = result.user;
-      const user = {
-        uid: fbUser.uid,
-        name: fbUser.displayName || fbUser.email,
-        email: fbUser.email,
-        photo: fbUser.photoURL || "",
-        authenticated: true,
-        signedInAt: sessionStartedAt(fbUser)
-      };
-      state.user = user;
-      localStorage.setItem("musicbox_user", JSON.stringify(user));
-      document.getElementById("login-overlay").style.display = "none";
-      checkAuthSession();
-      showToast(`Bienvenido, ${user.name}`);
-      await syncWithFirestore(fbUser.uid);
-    }
+    if (result?.user) await acceptFirebaseUser(result.user, true);
   }).catch((err) => {
     console.warn("[MusicBox] Error getRedirectResult:", err);
   });
 
   fbAuth.onAuthStateChanged(async (fbUser) => {
+    if (signingOut || interactiveLogin) return;
     if (fbUser) {
-      const user = {
-        uid: fbUser.uid,
-        name: fbUser.displayName || fbUser.email,
-        email: fbUser.email,
-        photo: fbUser.photoURL || "",
-        authenticated: true,
-        signedInAt: sessionStartedAt(fbUser)
-      };
-      state.user = user;
-      localStorage.setItem("musicbox_user", JSON.stringify(user));
-      const loginOverlay = document.getElementById("login-overlay");
-      if (loginOverlay) loginOverlay.style.display = "none";
-      checkAuthSession();
-      window.MusicBoxConnect?.start(fbUser.uid);
-      await syncWithFirestore(fbUser.uid);
+      await acceptFirebaseUser(fbUser);
     } else if (state.user?.authenticated) {
       cloudBase = null;
       stopAccountWatch();
-      showToast("Tu sesión necesita reconectarse para sincronizar tus playlists.", {
-        kind: "error",
-        retry: () => {
-          const overlay = document.getElementById("login-overlay");
-          if (overlay) {
-            overlay.style.display = "flex";
-            window.__musicboxAutoStartQr?.();
-          }
-        }
-      });
+      revocationUnsubscribe?.();
+      revocationUnsubscribe = null;
+      window.MusicBoxConnect?.stop(false);
+      state.user = null;
+      localStorage.removeItem("musicbox_user");
+      checkAuthSession();
+      showToast("Tu sesión necesita reconectarse para sincronizar tus playlists.");
     }
   });
 }
@@ -599,61 +684,37 @@ function checkAuthSession() {
     if (emailModal) emailModal.textContent = state.user.email || "openmusicbox.duckdns.org";
   }
 
-  // Cierra la sesión en la interfaz cuando ya hay un usuario de Firebase: sirve para Google y para QR.
-  async function completeLogin(fbUser) {
-    const user = {
-      uid: fbUser.uid,
-      name: fbUser.displayName || fbUser.email,
-      email: fbUser.email,
-      photo: fbUser.photoURL || "",
-      authenticated: true,
-      signedInAt: sessionStartedAt(fbUser)
-    };
-    state.user = user;
-    localStorage.setItem("musicbox_user", JSON.stringify(user));
-    loginOverlay.style.display = "none";
-    checkAuthSession();
-    showToast(`Bienvenido, ${user.name}`);
-    await syncWithFirestore(fbUser.uid);
-  }
+  updateQrVisibility();
+  if (loginControlsReady) return;
+  loginControlsReady = true;
 
   // Botón Continuar con Google Real
-  document.getElementById("google-login-btn").onclick = async () => {
+  const googleButton = document.getElementById("google-login-btn");
+  googleButton.onclick = async () => {
+    if (interactiveLogin || signingOut) return;
+    interactiveLogin = true;
+    googleButton.disabled = true;
     const spinner = document.getElementById("login-spinner");
     const label = document.getElementById("google-login-label");
     const errorText = document.getElementById("login-error-text");
-
-    const ready = await ensureFirebaseReady();
-    if (!ready) {
-      if (errorText) {
-        errorText.textContent = !window.MUSICBOX_FIREBASE_CONFIG
-          ? "El inicio de sesión no está configurado en este servidor (falta runtime-config.js)."
-          : "El servicio de autenticación de Google aún no está listo. Intenta en unos segundos.";
-        errorText.style.display = "block";
-      }
-      return;
-    }
-
     spinner.style.display = "block";
     label.textContent = "Conectando con Google...";
-    if (errorText) errorText.style.display = "none";
-
-    const provider = new firebase.auth.GoogleAuthProvider();
-    provider.addScope("email");
-    provider.addScope("profile");
-
+    errorText.style.display = "none";
+    let provider;
     try {
+      if (!await ensureFirebaseReady()) {
+        errorText.textContent = "El servicio de autenticación de Google aún no está listo. Intenta en unos segundos.";
+        errorText.style.display = "block";
+        return;
+      }
+      if (state.user) return;
+      provider = new firebase.auth.GoogleAuthProvider();
+      provider.addScope("email");
+      provider.addScope("profile");
       const result = await fbAuth.signInWithPopup(provider);
-      const fbUser = result.user;
-
-      spinner.style.display = "none";
-      label.textContent = "Continuar con Google";
-      await completeLogin(fbUser);
+      await acceptFirebaseUser(result.user, true);
     } catch (error) {
-      console.error("[MusicBox] Error al iniciar sesión con Google:", error);
-      spinner.style.display = "none";
-      label.textContent = "Continuar con Google";
-
+      if (error.code === "auth/cancelled-popup-request") return;
       if (error.code === "auth/popup-blocked") {
         try {
           await fbAuth.signInWithRedirect(provider);
@@ -663,16 +724,23 @@ function checkAuthSession() {
         }
       }
 
-      if (errorText) {
-        if (error.code === "auth/popup-closed-by-user") {
-          errorText.textContent = "Ventana de autenticación cerrada.";
-        } else if (error.code === "auth/unauthorized-domain") {
-          errorText.textContent = "Este dominio no está autorizado para iniciar sesión. Revisa los dominios autorizados en Firebase Authentication.";
-        } else {
-          errorText.textContent = error.message || error.code || "Error al conectar con Google.";
-        }
-        errorText.style.display = "block";
+      if (error.code === "auth/popup-closed-by-user") {
+        errorText.textContent = "Ventana de autenticación cerrada.";
+      } else if (error.code === "auth/unauthorized-domain") {
+        errorText.textContent = "Este dominio no está autorizado para iniciar sesión con Google.";
+      } else {
+        console.warn("[MusicBox] Error al iniciar sesión con Google:", error);
+        errorText.textContent = "No se pudo conectar con Google. Intenta de nuevo o usa el código QR.";
       }
+      errorText.style.display = "block";
+    } finally {
+      interactiveLogin = false;
+      googleButton.disabled = false;
+      spinner.style.display = "none";
+      label.textContent = "Continuar con Google";
+      const approval = queuedQrApproval;
+      queuedQrApproval = null;
+      if (approval && !state.user) void adoptQrSession(approval);
     }
   };
 
@@ -688,297 +756,203 @@ function checkAuthSession() {
   const qrRefreshBtn = document.getElementById("qr-refresh-btn");
   const qrWideMedia = window.matchMedia("(min-width: 740px)");
 
-  let qrLoginTimer = null;
-  let qrCountdownTimer = null;
-  let qrLoginTicket = null;
-  let qrLoginPolling = false;
-  let qrStarting = false;
-  let qrExpiresAt = 0;
-  let qrExpiredStrikes = 0;
-  let qrNeedsRefreshOnVisible = false;
-  let qrAutoRefreshFailures = 0;
-
-  function qrBridgeUrl(path) {
-    const clean = String(path || "").replace(/^\/+/, "");
-    return apiUrl(clean);
-  }
-
-  function formatQrClock(sec) {
-    const s = Math.max(0, Math.ceil(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${m}:${String(r).padStart(2, "0")}`;
-  }
-
-  function setQrStatus(message, tone) {
-    if (!qrLoginStatus) return;
-    qrLoginStatus.textContent = message || "";
-    if (tone) qrLoginStatus.dataset.tone = tone; else delete qrLoginStatus.dataset.tone;
-  }
-
-  function setQrCountdown(text, tone) {
-    if (!qrLoginCountdown) return;
-    qrLoginCountdown.textContent = text || "";
-    if (tone) qrLoginCountdown.dataset.tone = tone; else delete qrLoginCountdown.dataset.tone;
-  }
+  let qrPollTimer, qrClockTimer, qrRetryTimer, qrImageTimer;
+  let qrRequest = null;
+  let qrTicket = null;
+  let pollingTicket = null;
+  let qrFailures = 0;
+  let qrAdopting = false;
 
   function setQrOpen(open) {
-    const box = qrLoginPanel?.parentElement;
-    if (box) box.classList.toggle("qr-open", !!open);
+    qrLoginPanel.parentElement.classList.toggle("qr-open", open);
   }
 
-  function setQrVisualState(mode) {
-    if (!qrLoginFrame) return;
+  function qrVisible() {
+    return !state.user && loginOverlay.style.display !== "none"
+      && (qrWideMedia.matches || qrLoginPanel.parentElement.classList.contains("qr-open"));
+  }
+
+  function qrVisual(mode, message, countdown = "") {
     qrLoginFrame.classList.toggle("loading", mode === "loading");
-    qrLoginFrame.classList.toggle("ready", mode === "ready" || mode === "expired");
-    qrLoginFrame.classList.toggle("expired", mode === "expired");
-    if (qrExpiredOverlay) qrExpiredOverlay.hidden = mode !== "expired";
+    qrLoginFrame.classList.toggle("ready", mode === "ready");
+    qrLoginFrame.classList.toggle("expired", mode === "error");
+    qrExpiredOverlay.hidden = mode !== "error";
+    qrLoginStatus.textContent = message;
+    if (mode === "error") qrLoginStatus.dataset.tone = "error";
+    else delete qrLoginStatus.dataset.tone;
+    qrLoginCountdown.textContent = countdown;
   }
 
-  function markQrExpired(message) {
-    clearInterval(qrLoginTimer);
-    clearInterval(qrCountdownTimer);
-    qrLoginTimer = null;
-    qrCountdownTimer = null;
-    qrLoginPolling = false;
-    qrLoginTicket = null;
-    qrExpiresAt = 0;
-    setQrVisualState("expired");
-    setQrCountdown("Código expirado", "expired");
-    setQrStatus(message || "Genera un código nuevo para continuar.", "error");
+  function sendQrTicket(action, ticket) {
+    return fetch(apiUrl("api/auth/link/" + action), {
+      method: "POST", signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: ticket.code, poll_token: ticket.poll_token })
+    });
   }
 
-  function stopQrLogin(keepPanel, notifyServer) {
-    clearInterval(qrLoginTimer);
-    clearInterval(qrCountdownTimer);
-    qrLoginTimer = null;
-    qrCountdownTimer = null;
-    qrLoginPolling = false;
-    qrStarting = false;
-    const prev = qrLoginTicket;
-    qrLoginTicket = null;
-    qrExpiresAt = 0;
-    qrExpiredStrikes = 0;
-    if (notifyServer && prev?.code && prev?.poll_token) {
-      fetch(qrBridgeUrl("api/auth/link/cancel"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: prev.code, poll_token: prev.poll_token })
-      }).catch(() => {});
-    }
-    if (!keepPanel && !qrWideMedia.matches) {
-      setQrOpen(false);
-      setQrStatus("");
-      setQrCountdown("");
-    }
+  function stopQrTimers() {
+    clearInterval(qrPollTimer);
+    clearInterval(qrClockTimer);
+    clearTimeout(qrRetryTimer);
+    clearTimeout(qrImageTimer);
+    qrPollTimer = qrClockTimer = qrRetryTimer = qrImageTimer = null;
   }
 
-  function isQrPanelVisible() {
-    if (loginOverlay.style.display === "none" || state.user) return false;
-    return qrWideMedia.matches || !!qrLoginPanel?.parentElement?.classList.contains("qr-open");
+  function stopQr(notifyServer) {
+    stopQrTimers();
+    qrRequest?.abort();
+    qrRequest = null;
+    if (notifyServer && qrTicket) sendQrTicket("cancel", qrTicket).catch(() => {});
+    qrTicket = pollingTicket = queuedQrApproval = null;
+    qrLoginImage.onload = qrLoginImage.onerror = null;
+    qrLoginImage.removeAttribute("src");
+    qrLoginCode.textContent = "";
   }
 
-  function autoRefreshQr(fallbackMessage) {
-    clearInterval(qrLoginTimer);
-    clearInterval(qrCountdownTimer);
-    qrLoginTimer = null;
-    qrCountdownTimer = null;
-    qrLoginPolling = false;
-    qrLoginTicket = null;
-    qrExpiresAt = 0;
-    qrExpiredStrikes = 0;
-    if (!isQrPanelVisible()) return;
-    if (document.hidden) {
-      qrNeedsRefreshOnVisible = true;
-      return;
+  function retryQr(message) {
+    stopQr(true);
+    qrVisual("error", message);
+    if (!document.hidden && navigator.onLine && qrVisible()) {
+      const delay = Math.min(30000, 1500 * 2 ** Math.min(qrFailures++, 5));
+      qrRetryTimer = setTimeout(() => { qrRetryTimer = null; void startQr(); }, delay);
     }
-    if (qrAutoRefreshFailures >= 3) {
-      markQrExpired(fallbackMessage || "El código expiró.");
-      return;
-    }
-    qrNeedsRefreshOnVisible = false;
-    startQrLogin(false, { silent: true });
   }
 
   function updateQrCountdown() {
-    if (!qrLoginTicket || !qrExpiresAt) return;
-    const remainingSec = (qrExpiresAt - Date.now()) / 1000;
-    if (remainingSec <= 0) {
-      autoRefreshQr("El código expiró.");
+    if (!qrTicket || qrAdopting || queuedQrApproval) return;
+    const seconds = Math.ceil((qrTicket.expiresAt - Date.now()) / 1000);
+    if (seconds <= 0) {
+      stopQr(false);
+      void startQr();
       return;
     }
-    const tone = remainingSec <= 20 ? "warn" : "";
-    const prefix = typeof window.translateText === "function" ? window.translateText("Expira en") : "Expira en";
-    setQrCountdown(`${prefix} ${formatQrClock(remainingSec)}`, tone);
+    const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    qrLoginCountdown.textContent = (window.translateText?.("Expira en") || "Expira en") + " " + time;
   }
 
   async function adoptQrSession(session) {
-    clearInterval(qrLoginTimer);
-    clearInterval(qrCountdownTimer);
-    qrLoginTimer = null;
-    qrCountdownTimer = null;
-    qrLoginPolling = false;
-    setQrCountdown("");
-    setQrStatus("Listo. Entrando…", "ok");
+    if (!qrVisible() || qrAdopting) return;
+    stopQrTimers();
+    if (interactiveLogin) {
+      queuedQrApproval = session;
+      qrLoginStatus.textContent = "Código aprobado. Cierra la ventana de Google para continuar con el teléfono.";
+      return;
+    }
+    qrAdopting = interactiveLogin = true;
+    googleButton.disabled = true;
+    qrVisual("ready", "Listo. Entrando…");
     try {
+      if (!await ensureFirebaseReady()) throw new Error("Firebase unavailable");
+      if (!qrVisible()) return;
       const credential = firebase.auth.GoogleAuthProvider.credential(session.google_id_token);
       const result = await fbAuth.signInWithCredential(credential);
-      stopQrLogin(true, false);
-      setQrOpen(false);
-      await completeLogin(result.user);
+      await acceptFirebaseUser(result.user, true);
     } catch (error) {
-      console.error("[MusicBox] No se pudo entrar con el QR:", error);
-      const codeHint = error?.code ? ` (${error.code})` : "";
-      markQrExpired(`No se pudo iniciar sesión${codeHint}.`);
+      console.warn("[MusicBox] No se pudo entrar con el QR:", error.code || error.message);
+      retryQr("No se pudo completar el inicio de sesión. Reintentando…");
+    } finally {
+      qrAdopting = interactiveLogin = false;
+      googleButton.disabled = false;
     }
   }
 
-  async function pollQrLogin(ticket) {
-    if (qrLoginPolling || !qrLoginTicket || qrLoginTicket.code !== ticket.code) return;
-    if (loginOverlay.style.display === "none") {
-      stopQrLogin(true, true);
-      return;
-    }
-    qrLoginPolling = true;
+  async function pollQr(ticket) {
+    if (pollingTicket || qrTicket !== ticket || document.hidden || !qrVisible()) return;
+    pollingTicket = ticket;
     try {
-      const response = await fetch(qrBridgeUrl("api/auth/link/poll"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: ticket.code, poll_token: ticket.poll_token })
-      });
+      const response = await sendQrTicket("poll", ticket);
       if (!response.ok) return;
       const reply = await response.json();
+      if (qrTicket !== ticket || !qrVisible()) return;
       if (reply.state === "approved" && reply.session?.google_id_token) {
         await adoptQrSession(reply.session);
-      } else if (reply.state === "pending") {
-        qrExpiredStrikes = 0;
-        if (typeof reply.expires_in === "number" && reply.expires_in >= 0) {
-          const serverExp = Date.now() + reply.expires_in * 1000;
-          if (Math.abs(serverExp - qrExpiresAt) > 3000) qrExpiresAt = serverExp;
-        }
-      } else if (reply.state === "expired") {
-        qrExpiredStrikes += 1;
-        if (Date.now() >= qrExpiresAt - 4000 || qrExpiredStrikes >= 4) {
-          autoRefreshQr("El código expiró.");
-        }
+      } else if (reply.state === "expired" || reply.state === "denied") {
+        stopQr(false);
+        void startQr();
       }
     } catch (_) {
-      // Un corte de red no cancela la espera: el siguiente sondeo lo resuelve.
+      // La petición tiene un límite y el código conserva su vencimiento.
     } finally {
-      qrLoginPolling = false;
+      if (pollingTicket === ticket) pollingTicket = null;
     }
   }
 
-  async function startQrLogin(fromUserClick = false, { silent = false } = {}) {
-    if (loginOverlay.style.display === "none") return;
-    if (qrLoginTicket || qrStarting) {
-      if (fromUserClick && !qrWideMedia.matches) setQrOpen(true);
+  async function startQr() {
+    if (!qrVisible() || document.hidden || qrAdopting || qrTicket || qrRequest) return;
+    if (verificationMode && !fbAuth) return;
+    if (!navigator.onLine) {
+      retryQr("Sin conexión. El código aparecerá cuando vuelva la red.");
       return;
     }
-    qrStarting = true;
-    const errorText = document.getElementById("login-error-text");
-    const ready = await ensureFirebaseReady();
-    if (!ready) {
-      qrStarting = false;
-      const msg = !window.MUSICBOX_FIREBASE_CONFIG
-        ? "El inicio de sesión con QR no está configurado en este servidor."
-        : "El servicio de autenticación aún no está listo.";
-      if (fromUserClick && !qrWideMedia.matches && errorText) {
-        errorText.textContent = msg;
-        errorText.style.display = "block";
-      } else {
-        setQrVisualState("expired");
-        setQrCountdown("");
-        setQrStatus(msg, "error");
-      }
-      return;
-    }
-    if (errorText) errorText.style.display = "none";
-    if (!qrWideMedia.matches) setQrOpen(true);
-    if (!silent) {
-      setQrVisualState("loading");
-      if (qrLoginCode) qrLoginCode.innerHTML = "&nbsp;";
-      setQrCountdown(typeof window.translateText === "function" ? window.translateText("Generando…") : "Generando…");
-      setQrStatus("");
-    } else {
-      setQrCountdown(typeof window.translateText === "function" ? window.translateText("Actualizando código…") : "Actualizando código…");
-    }
+    const request = new AbortController();
+    qrRequest = request;
+    qrVisual("loading", "", "Generando…");
     try {
-      const response = await fetch(qrBridgeUrl("api/auth/link/start"), { method: "POST" });
-      if (!response.ok) throw new Error("start");
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+      const response = await fetch(apiUrl("api/auth/link/start"), { method: "POST", signal });
+      if (!response.ok) throw new Error("QR unavailable");
       const ticket = await response.json();
-      if (loginOverlay.style.display === "none") {
-        qrStarting = false;
+      if (!ticket.code || !ticket.poll_token) throw new Error("Incomplete QR");
+      if (qrRequest !== request || !qrVisible()) {
+        sendQrTicket("cancel", ticket).catch(() => {});
         return;
       }
-      qrLoginTicket = ticket;
-      qrExpiredStrikes = 0;
-      qrAutoRefreshFailures = 0;
-      qrNeedsRefreshOnVisible = false;
-      const ttlSec = Math.max(15, Number(ticket.expires_in || 120));
-      qrExpiresAt = Date.now() + ttlSec * 1000;
-      const onImgReady = () => setQrVisualState("ready");
-      qrLoginImage.onload = onImgReady;
-      qrLoginImage.onerror = () => setQrVisualState("ready");
-      if (ticket.qr_svg) {
-        qrLoginImage.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ticket.qr_svg);
-        setQrVisualState("ready");
-      } else {
-        qrLoginImage.src = ticket.qr || qrBridgeUrl(`api/auth/link/qr/${encodeURIComponent(ticket.code)}.svg`);
-      }
+      qrTicket = ticket;
+      ticket.expiresAt = Date.now() + 1000 * Math.max(1, Number(ticket.expires_in) || 120);
+      const imageUrl = ticket.qr || apiUrl("api/auth/link/qr/" + encodeURIComponent(ticket.code) + ".svg");
+      qrLoginImage.onload = () => {
+        if (qrTicket !== ticket) return;
+        clearTimeout(qrImageTimer);
+        qrImageTimer = null;
+        qrFailures = 0;
+        qrVisual("ready", "Esperando aprobación en el teléfono…");
+        updateQrCountdown();
+      };
+      const retryImage = () => {
+        if (qrTicket === ticket) retryQr("No se pudo mostrar el código. Reintentando…");
+      };
+      qrLoginImage.onerror = retryImage;
+      qrImageTimer = setTimeout(retryImage, 8000);
+      qrLoginImage.src = ticket.qr_svg
+        ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ticket.qr_svg) : imageUrl;
       qrLoginCode.textContent = ticket.code;
-      updateQrCountdown();
-      setQrStatus(typeof window.translateText === "function" ? window.translateText("Esperando aprobación en el teléfono…") : "Esperando aprobación en el teléfono…");
-      qrCountdownTimer = setInterval(updateQrCountdown, 1000);
-      qrLoginTimer = setInterval(() => pollQrLogin(ticket), 1500);
+      qrClockTimer = setInterval(updateQrCountdown, 1000);
+      qrPollTimer = setInterval(() => pollQr(ticket), 1500);
     } catch (_) {
-      qrAutoRefreshFailures += 1;
-      setQrVisualState("expired");
-      setQrCountdown("");
-      setQrStatus("No se pudo generar el código. Revisa la conexión.", "error");
+      if (qrRequest === request) retryQr("No se pudo generar el código. Reintentando…");
     } finally {
-      qrStarting = false;
+      if (qrRequest === request) qrRequest = null;
     }
   }
 
-  qrLoginButton.onclick = () => { qrAutoRefreshFailures = 0; startQrLogin(true); };
-  if (qrRefreshBtn) {
-    qrRefreshBtn.onclick = () => {
-      qrAutoRefreshFailures = 0;
-      stopQrLogin(true, true);
-      startQrLogin(true);
-    };
-  }
-  document.getElementById("qr-login-cancel").onclick = () => stopQrLogin(false, true);
-
-  if (!window.__musicboxQrResizeBound) {
-    window.__musicboxQrResizeBound = true;
-    qrWideMedia.addEventListener("change", (ev) => {
-      if (ev.matches && loginOverlay.style.display !== "none" && !state.user) {
-        window.__musicboxAutoStartQr?.();
-      }
-    });
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && isQrPanelVisible()) {
-        if (qrNeedsRefreshOnVisible || (qrExpiresAt > 0 && Date.now() >= qrExpiresAt)) {
-          autoRefreshQr("El código expiró.");
-        } else if (!qrLoginTicket && !qrStarting && qrWideMedia.matches) {
-          startQrLogin(false);
-        }
-      }
-    });
-  }
-  window.__musicboxAutoStartQr = () => {
-    if (qrWideMedia.matches && loginOverlay.style.display !== "none" && !state.user) {
-      startQrLogin(false);
+  updateQrVisibility = () => {
+    if (!qrVisible()) {
+      stopQr(!qrAdopting);
+      setQrOpen(false);
+    } else if (!document.hidden && !qrRetryTimer) {
+      updateQrCountdown();
+      void startQr();
     }
   };
-  if (loginOverlay.style.display !== "none" && !state.user && qrWideMedia.matches) {
-    startQrLogin(false);
-  }
+  qrLoginButton.onclick = () => { setQrOpen(true); updateQrVisibility(); };
+  qrRefreshBtn.onclick = () => { qrFailures = 0; stopQr(true); updateQrVisibility(); };
+  document.getElementById("qr-login-cancel").onclick = () => {
+    setQrOpen(false);
+    stopQr(true);
+  };
+  qrWideMedia.addEventListener("change", updateQrVisibility);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) updateQrVisibility(); });
+  window.addEventListener("online", () => {
+    clearTimeout(qrRetryTimer);
+    qrRetryTimer = null;
+    updateQrVisibility();
+  });
+  updateQrVisibility();
 
   // Botón Continuar como Invitado
   document.getElementById("guest-login-btn").onclick = () => {
+    if (interactiveLogin) return;
     const user = {
       name: "Invitado",
       email: "invitado@openmusicbox.duckdns.org",
@@ -992,13 +966,24 @@ function checkAuthSession() {
     showToast("Has ingresado como invitado");
   };
 
-  // Cerrar Sesión en Configuración
-  document.getElementById("logout-button").onclick = async () => {
+  document.getElementById("logout-button").onclick = () => signOutWeb(false);
+}
+
+async function signOutWeb(revoked) {
+  if (!state.user || signingOut) return;
+  signingOut = true;
+  const user = state.user;
+  try {
     if (state.user?.uid && cloudBase) {
-      const section = MusicBoxCore.section(await storage.getAllPlaylists(), await storage.getAllFavorites(), cloudBase);
-      localStorage.setItem('musicbox_cloud_local:' + state.user.uid, JSON.stringify(section));
+      const [playlists, favorites] = await storage.readLibrary();
+      const section = MusicBoxCore.section(playlists, favorites, cloudBase);
+      localStorage.setItem('musicbox_cloud_local:' + user.uid, JSON.stringify(section));
     }
-    if (fbAuth && state.user && state.user.authenticated) {
+  } catch (error) {
+    console.warn("[MusicBox] No se pudo guardar la copia local de la biblioteca:", error);
+  }
+  try {
+    if (fbAuth && user.authenticated) {
       try {
         await fbAuth.signOut();
       } catch (e) {
@@ -1012,72 +997,109 @@ function checkAuthSession() {
     revocationUnsubscribe?.(); revocationUnsubscribe = null;
     window.MusicBoxConnect?.stop(true);
     clearTimeout(cloudSaveTimer);
+    clearTimeout(cloudRetryTimer);
     audio.pause();
     localStorage.removeItem("musicbox_user");
-    await applyCloudSection({playlists:{Favoritos:[]}});
-    localStorage.removeItem('musicbox_library_owner');
+    // La sesión puede volver a abrirse aunque falle la persistencia del navegador.
+    try {
+      await applyCloudSection({playlists:{Favoritos:[]}});
+      localStorage.removeItem('musicbox_library_owner');
+    } catch (error) {
+      console.warn("[MusicBox] No se pudo cerrar la biblioteca local:", error);
+    }
     document.getElementById("settings-modal").style.display = "none";
-    loginOverlay.style.display = "flex";
-    showToast("Sesión cerrada");
-  };
+    checkAuthSession();
+    showToast(revoked ? "Tu sesión se cerró desde otro dispositivo." : "Sesión cerrada");
+  } finally {
+    signingOut = false;
+  }
 }
 
 // Sincronización con Firestore (Paridad total con Desktop y Android)
-async function applyCloudSection(section) {
+async function applyCloudSection(sectionOrMerge) {
   applyingCloud = true;
   try {
-    const online = section.onlineTracks || {};
-    const all = section.playlists || {};
-    const tx = storage.db.transaction(["favorites", "playlists"], "readwrite");
-    tx.objectStore("favorites").clear();
-    tx.objectStore("playlists").clear();
-    const favorites = MusicBoxCore.playlistView(all.Favoritos || [], online, section.entryAddedAt?.Favoritos);
-    for (const [position, item] of favorites.tracks.entries()) {
-      tx.objectStore("favorites").put({...item, position, addedAt: favorites.entryAddedAt[MusicBoxCore.entryKey(item.id)]});
-    }
-    const order = section.playlistOrder || Object.keys(all);
-    for (const [name, entries] of Object.entries(all)) {
-      if (name === "Favoritos" || !Array.isArray(entries)) continue;
-      const view = MusicBoxCore.playlistView(entries, online, section.entryAddedAt?.[name]);
-      tx.objectStore("playlists").put({ id: name, name, ...view, cloudEntries:[...entries],
-        description: section.descriptions?.[name] || '', pinned: (section.pinnedPlaylists || []).includes(name),
-        autoDownload: (section.autoDownload || []).includes(name),
-        order: order.indexOf(name) });
-    }
-    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = reject; tx.onabort = reject; });
+    await new Promise((resolve, reject) => {
+      const tx = storage.db.transaction(["favorites", "playlists"], "readwrite");
+      const favorites = tx.objectStore("favorites");
+      const playlists = tx.objectStore("playlists");
+      tx.oncomplete = resolve;
+      tx.onerror = tx.onabort = () => reject(tx.error);
+
+      function replace(section) {
+        if (!section) return;
+        const online = section.onlineTracks || {};
+        const all = section.playlists || {};
+        favorites.clear();
+        playlists.clear();
+        const view = MusicBoxCore.playlistView(all.Favoritos || [], online, section.entryAddedAt?.Favoritos);
+        for (const [position, item] of view.tracks.entries()) {
+          favorites.put({ ...item, position, addedAt: view.entryAddedAt[MusicBoxCore.entryKey(item.id)] });
+        }
+        const order = section.playlistOrder || Object.keys(all);
+        for (const [name, entries] of Object.entries(all)) {
+          if (name === "Favoritos" || !Array.isArray(entries)) continue;
+          const playlist = MusicBoxCore.playlistView(entries, online, section.entryAddedAt?.[name]);
+          playlists.put({ id: name, name, ...playlist, cloudEntries: [...entries],
+            description: section.descriptions?.[name] || '', pinned: (section.pinnedPlaylists || []).includes(name),
+            autoDownload: (section.autoDownload || []).includes(name), order: order.indexOf(name) });
+        }
+      }
+
+      if (typeof sectionOrMerge === "function") {
+        // Lectura y sustitución comparten la transacción con las ediciones de la biblioteca.
+        const playlistRows = playlists.getAll();
+        const favoriteRows = favorites.getAll();
+        favoriteRows.onsuccess = () => {
+          try { replace(sectionOrMerge(playlistRows.result, favoriteRows.result)); }
+          catch (error) { tx.abort(); reject(error); }
+        };
+      } else replace(sectionOrMerge);
+    });
   } finally { applyingCloud = false; }
 }
 
 async function syncWithFirestore(uid, reportErrors=false) {
   await ensureFirebaseReady();
-  if (!fbDb || !uid) return;
+  if (!fbDb || !uid || state.user?.uid !== uid || signingOut) return;
   if (cloudSyncInFlight && cloudSyncInFlight.uid === uid) return cloudSyncInFlight.promise;
+  const sessionStarted = state.user.signedInAt;
+  if (cloudSaving || cloudSnapshotInProgress) {
+    clearTimeout(cloudRetryTimer);
+    cloudRetryTimer = setTimeout(() => void syncWithFirestore(uid), 1200);
+    return;
+  }
+  stopAccountWatch();
   const run = (async () => {
     try {
       clearTimeout(cloudRetryTimer);
       const ref = fbDb.collection("users").doc(uid).collection("state").doc("musicbox");
       const snap = await ref.get({ source: "server" }).catch(() => ref.get());
-      if (state.user?.uid !== uid) return;
+      if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return;
       const remote = snap.exists ? JSON.parse(snap.data().payload || '{}') : {};
       const section = remote.playlists || { playlists: { Favoritos: [] } };
       // Merge only a previously known copy of this account. A guest or another account is never uploaded.
       let incoming = section;
       const savedBase = localStorage.getItem('musicbox_cloud_base:' + uid);
-      if (savedBase) {
-        const base = JSON.parse(savedBase);
-        const savedLocal = localStorage.getItem('musicbox_cloud_local:' + uid);
-        const local = localStorage.getItem('musicbox_library_owner') === uid
-          ? MusicBoxCore.section(await storage.getAllPlaylists(), await storage.getAllFavorites(), base)
-          : savedLocal ? JSON.parse(savedLocal) : base;
-        incoming = MusicBoxCore.merge(base, local, section);
-      }
-      await applyCloudSection(incoming);
+      await applyCloudSection((playlists, favorites) => {
+        if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return null;
+        if (savedBase) {
+          const base = JSON.parse(savedBase);
+          const savedLocal = localStorage.getItem('musicbox_cloud_local:' + uid);
+          const local = localStorage.getItem('musicbox_library_owner') === uid
+            ? MusicBoxCore.section(playlists, favorites, base) : savedLocal ? JSON.parse(savedLocal) : base;
+          incoming = MusicBoxCore.merge(base, local, section);
+        }
+        return incoming;
+      });
+      if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return;
       localStorage.setItem('musicbox_library_owner', uid);
       localStorage.setItem('musicbox_cloud_base:' + uid, JSON.stringify(section));
       localStorage.setItem('musicbox_cloud_local:' + uid, JSON.stringify(incoming));
       cloudBase = JSON.parse(JSON.stringify(section));
       lastCloudSyncAt = Date.now();
       await registerWebDevice(uid);
+      if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return;
       mergeAccountActivity(remote.activity);
       watchCloudAccount(uid);
       const prefs = remote.preferences || {};
@@ -1111,9 +1133,9 @@ async function syncWithFirestore(uid, reportErrors=false) {
         showToast("Biblioteca sincronizada con tu cuenta");
       }
       if (!verificationMode) runAutoDownloads();
-      if (JSON.stringify(incoming) !== JSON.stringify(section) || Object.keys(dirtyPreferences).length) scheduleCloudSave();
+      if (!MusicBoxCore.equal(incoming, section) || Object.keys(dirtyPreferences).length) scheduleCloudSave();
     } catch (err) {
-      cloudBase = null;
+      if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return;
       showToast("No se pudo sincronizar. Tus cambios se conservan en este navegador.",{kind:'error',retry:()=>syncWithFirestore(uid,true)});
       console.warn("[MusicBox] No se pudo leer la biblioteca", err.code || err.message);
       clearTimeout(cloudRetryTimer);
@@ -1128,6 +1150,7 @@ async function syncWithFirestore(uid, reportErrors=false) {
 }
 
 async function registerWebDevice(uid) {
+  const sessionStarted = state.user?.signedInAt;
   const ref = fbDb.collection('users').doc(uid).collection('state').doc('musicbox');
   await fbDb.runTransaction(async transaction => {
     const snap = await transaction.get(ref);
@@ -1136,27 +1159,35 @@ async function registerWebDevice(uid) {
     const payload = { ...remote, devices: { ...remote.devices, [webDeviceId]: {name:'MusicBox Web',platform:'Web',lastSeen:Date.now()} } };
     transaction.set(ref,{payload:JSON.stringify(payload)},{merge:true});
   });
+  if (signingOut || state.user?.uid !== uid || state.user.signedInAt !== sessionStarted) return;
   revocationUnsubscribe?.();
   revocationUnsubscribe = fbDb.collection('users').doc(uid).collection('state').doc('revocations').onSnapshot(snapshot => {
-    if (state.user?.uid === uid && Number(snapshot.data()?.['d_' + webDeviceId] || 0) > state.user.signedInAt) document.getElementById('logout-button').click();
+    if (state.user?.uid === uid && state.user.signedInAt === sessionStarted
+        && Number(snapshot.data()?.['d_' + webDeviceId] || 0) > sessionStarted) {
+      void signOutWeb(true);
+    }
   }, () => showToast('No se pudo comprobar el estado de la sesión. Revisa tu conexión.'));
   window.MusicBoxConnect?.start(uid);
 }
 
 async function pushStateToFirestore() {
-  if (!fbDb || !cloudBase || !state.user?.authenticated || !state.user.uid) return;
+  if (!fbDb || !cloudBase || !state.user?.authenticated || !state.user.uid || signingOut) return;
+  if (cloudSyncInFlight || cloudSnapshotInProgress) { scheduleCloudSave(); return; }
   if (cloudSaving) { cloudSaveAgain = true; return; }
   cloudSaving = true;
   const uid = state.user.uid;
+  const sessionStarted = state.user.signedInAt;
   const base = JSON.parse(JSON.stringify(cloudBase));
-  const local = MusicBoxCore.section(await storage.getAllPlaylists(), await storage.getAllFavorites(), base);
-  localStorage.setItem('musicbox_cloud_local:' + uid, JSON.stringify(local));
   const preferences = { ...dirtyPreferences };
   try {
+    const [playlists, favorites] = await storage.readLibrary();
+    if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return;
+    const local = MusicBoxCore.section(playlists, favorites, base);
+    localStorage.setItem('musicbox_cloud_local:' + uid, JSON.stringify(local));
     const ref = fbDb.collection('users').doc(uid).collection('state').doc('musicbox');
     const synced = await fbDb.runTransaction(async transaction => {
       const snap = await transaction.get(ref);
-      if (state.user?.uid !== uid) throw new Error('Session changed');
+      if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) throw new Error('Session changed');
       const remote = snap.exists ? JSON.parse(snap.data().payload || '{}') : {};
       const merged = MusicBoxCore.merge(base, local, remote.playlists || {});
       const payload = { ...remote, schema: 1, playlists: merged, favorites: merged.playlists?.Favoritos || [],
@@ -1168,21 +1199,29 @@ async function pushStateToFirestore() {
       transaction.set(ref, { payload: JSON.stringify(payload) }, { merge: true });
       return {playlists:merged,activity:payload.activity,preferences:payload.preferences};
     });
-    if (state.user?.uid === uid) {
+    if (state.user?.uid === uid && state.user.signedInAt === sessionStarted && !signingOut) {
       mergeAccountActivity(synced.activity);applyAccountPreferences(synced.preferences);
       const syncedSection=synced.playlists;
-      const current = MusicBoxCore.section(await storage.getAllPlaylists(), await storage.getAllFavorites(), base);
-      const reconciled = MusicBoxCore.merge(local, current, syncedSection);
-      await applyCloudSection(reconciled);
+      let reconciled, changed = false;
+      await applyCloudSection((lists, favorites) => {
+        if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return null;
+        const current = MusicBoxCore.section(lists, favorites, base);
+        reconciled = MusicBoxCore.merge(local, current, syncedSection);
+        changed = !MusicBoxCore.equal(current, reconciled);
+        return changed ? reconciled : null;
+      });
+      if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return;
       cloudBase = syncedSection;
       lastCloudSyncAt = Date.now();
       localStorage.setItem('musicbox_cloud_base:' + uid, JSON.stringify(syncedSection));
       localStorage.setItem('musicbox_cloud_local:' + uid, JSON.stringify(reconciled));
       for (const [key, value] of Object.entries(preferences)) if (dirtyPreferences[key] === value) delete dirtyPreferences[key];
       localStorage.setItem('musicbox_pending_prefs:' + uid, JSON.stringify(dirtyPreferences));
-      if (JSON.stringify(reconciled) !== JSON.stringify(syncedSection)) cloudSaveAgain = true;
+      if (!MusicBoxCore.equal(reconciled, syncedSection)) cloudSaveAgain = true;
+      if (changed) await refreshCloudLibraryView();
     }
   } catch (err) {
+    if (state.user?.uid !== uid || state.user.signedInAt !== sessionStarted || signingOut) return;
     showToast('No se pudieron guardar los cambios en la nube. Tu copia local se conserva.',{kind:'error',retry:pushStateToFirestore});
     clearTimeout(cloudRetryTimer);
     cloudRetryTimer = setTimeout(() => { if (state.user?.authenticated && navigator.onLine) pushStateToFirestore(); }, 8000);
@@ -1457,7 +1496,7 @@ function setupAudioListeners() {
     if (event.currentTarget !== audio) return;
     handleTrackEnded();
   });
-  audio.addEventListener('error', event => {
+  audio.addEventListener('error', async event => {
     if (event.currentTarget !== audio) return;
     if (inlineVideoRestore && !audio.isYouTube && navigator.onLine) {
       // El servidor no pudo dar el clip: el reproductor de YouTube lo muestra desde el mismo segundo.
@@ -1482,6 +1521,19 @@ function setupAudioListeners() {
     const source = audio.getAttribute("src");
     if (!streamRetried && !audio.isYouTube && !state.isOfflinePlayback && source && navigator.onLine && wantsPlayback) {
       streamRetried = true;
+      const generation = playbackGeneration;
+      const engine = audio;
+      let blocked = serverStreamBlocked();
+      if (!blocked) {
+        try {
+          const health = await fetch(apiUrl("api/health"), { signal: AbortSignal.timeout(700) });
+          if (health.ok) blocked = Boolean((await health.json()).stream_blocked);
+        } catch (_) {
+          // Si el estado del proveedor es desconocido, se conserva el reintento de audio.
+        }
+      }
+      if (audio !== engine || generation !== playbackGeneration || !wantsPlayback) return;
+      if (blocked && playWithYouTube(audio.currentTime || 0, true)) return;
       mediaModeChange.abort();
       mediaModeChange = new AbortController();
       const position = audio.currentTime || 0;
@@ -1947,6 +1999,9 @@ async function downloadTrackForOffline(track, btnElement, quiet = false) {
 
     const artwork = await downloadTrackArtwork(track);
     await storage.saveOfflineTrack(track, audioBlob, lyricsData, artwork);
+    for (const badge of document.querySelectorAll(`.row-item[data-track-id="${CSS.escape(track.id)}"] .row-download-state`)) {
+      badge.dataset.source = "downloaded";
+    }
     recordDownload(job,'done');
     if (!quiet) showToast(`Guardada offline: ${track.title}`);
 
@@ -2100,6 +2155,7 @@ async function loadHomeView() {
 
     <!-- Contenedor Dinámico: Resultados de Búsqueda o Descubrimiento -->
     <div id="home-dynamic-content">
+      <div id="home-mixes"></div>
       <div class="home-section" id="section-artists">
         <div class="home-section-header">
           <div class="home-section-title-wrap">
@@ -2160,6 +2216,19 @@ async function loadHomeData() {
     if (pinned.children.length) homeContent.prepend(pinned);
   }
   const recentTracks = await storage.getRecentHistory(10);
+  const listening = await storage.getRecentHistory(100);
+  const [savedLists, favorites] = await storage.readLibrary();
+  const offline = await storage.getAllOfflineTracks();
+  const ownedTracks = [...savedLists.flatMap(playlist => playlist.tracks || []), ...favorites, ...offline];
+  const account = state.user?.uid || 'guest';
+  const top = [...new Map([...listening, ...ownedTracks].filter(track => track?.id).map(track => [track.id, track])).values()]
+    .map(track => ({track, plays: webTrackPlays(track)})).filter(row => row.plays > 0)
+    .sort((a, b) => b.plays - a.plays).slice(0, 30).map(row => row.track);
+  const familiar = [
+    { title: 'Tus más escuchadas', description: 'Lo que más reproduces', tracks: top },
+    { title: 'Favoritos', description: 'Las canciones que marcaste', tracks: favorites }
+  ];
+  if (homeContent?.isConnected && !state.searchQuery) renderHomeMixes(homeContent, [], familiar);
   const recentSection = document.getElementById("section-recent");
   const recentRow = document.getElementById("recent-row");
 
@@ -2176,9 +2245,11 @@ async function loadHomeData() {
     if (!resp.ok) throw new Error('Recommendations unavailable');
     const data = await resp.json();
     if (!homeContent?.isConnected || state.searchQuery) return;
-    const seeds = recentTracks.filter(t => /^[A-Za-z0-9_-]{11}$/.test(t.id || '')).slice(0, 2);
+    const seeds = [...new Map([...top, ...recentTracks, ...favorites].filter(t => /^[A-Za-z0-9_-]{11}$/.test(t.id || ''))
+      .map(t => [t.id, t])).values()].slice(0, 4);
+    let batches = [];
     if (seeds.length && navigator.onLine) {
-      const batches = await Promise.all(seeds.map(t => fetch(apiUrl(`api/related/${t.id}?count=15`)).then(r => r.ok ? r.json() : []).catch(() => [])));
+      batches = await Promise.all(seeds.map(t => fetch(apiUrl(`api/related/${t.id}?count=30`)).then(r => r.ok ? r.json() : []).catch(() => [])));
       const seen = new Set(seeds.map(t => t.id));
       const personal = batches.flat().filter(t => {
         if (!t?.id || seen.has(t.id) || t.kind === 'video' || (t.duration || 0) > 600) return false;
@@ -2190,7 +2261,37 @@ async function loadHomeData() {
         if (subtitle) subtitle.textContent = 'Según lo que escuchas';
       }
     }
-    if (!homeContent?.isConnected || state.searchQuery) return;
+    if (!homeContent?.isConnected || state.searchQuery || (state.user?.uid || 'guest') !== account) return;
+    const mixArtists = new Set();
+    const quick = batches.map((tracks, index) => {
+      const seed = seeds[index];
+      const artist = String(seed.artist || '').split(/,|&| feat\.? | ft\.? /i)[0].trim();
+      const label = artist || seed.title;
+      if (mixArtists.has(label.toLowerCase())) return null;
+      mixArtists.add(label.toLowerCase());
+      return {
+        title: `Mix de ${label}`,
+        artist,
+        description: 'Canciones parecidas',
+        tracks: MusicBoxCore.discoveryTracks([seed, ...tracks], [], 50)
+      };
+    }).filter(mix => mix && mix.tracks.length >= 3).slice(0, 4);
+    const week = MusicBoxCore.mixWeek(Date.now());
+    const key = `musicbox_weekly:${verificationMode ? 'verification:' : ''}${account}`;
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(key)); } catch {}
+    const exclusions = [...ownedTracks, ...listening];
+    if (saved?.week !== week || !Array.isArray(saved.tracks)) {
+      const pool = MusicBoxCore.discoveryTracks(batches.flat(), exclusions, 90);
+      const start = pool.length ? week * 13 % pool.length : 0;
+      const tracks = [...pool.slice(start), ...pool.slice(0, start)].slice(0, 24);
+      saved = {week, tracks};
+      if (tracks.length) {
+        try { localStorage.setItem(key, JSON.stringify(saved)); } catch {}
+      }
+    }
+    const weekly = MusicBoxCore.discoveryTracks(saved.tracks, exclusions, 24);
+    renderHomeMixes(homeContent, [{title: 'Tu mix semanal', description: 'Descubrimientos nuevos cada lunes', tracks: weekly, week}, ...quick], familiar);
     // Las recomendaciones no repiten canciones que ya están en alguna playlist de la cuenta.
     const owned = new Set();
     try { for (const playlist of await storage.getAllPlaylists()) for (const item of playlist.tracks || []) if (item?.id) owned.add(item.id); } catch {}
@@ -2203,8 +2304,8 @@ async function loadHomeData() {
       setTimeout(() => { if (homeContent?.isConnected && !state.searchQuery) loadHomeData(); }, 3500);
     }
 
-    renderHomeArtists(data.artists || []);
-    renderHomeForYou(data.songs || data || []);
+    renderHomeArtists(Array.isArray(data?.artists) ? data.artists : []);
+    renderHomeForYou(Array.isArray(data?.songs) ? data.songs : (Array.isArray(data) ? data : []));
     return true;
   } catch (err) {
     console.error("Error al cargar recomendaciones:", err);
@@ -2214,6 +2315,76 @@ async function loadHomeData() {
       document.getElementById('artists-row')?.replaceChildren();
     }
     return false;
+  }
+}
+
+function renderHomeMixes(home, mixes, familiar) {
+  const host = home.querySelector('#home-mixes');
+  if (!host) return;
+  host.replaceChildren();
+  const groups = [
+    ['Hecho para ti', mixes.filter(mix => mix.week !== undefined)],
+    ['Mixes rápidos', mixes.filter(mix => mix.week === undefined)],
+    ['Vuelve a escuchar', familiar]
+  ];
+  for (const [title, items] of groups) {
+    const available = items.filter(mix => mix.tracks.length);
+    if (!available.length) continue;
+    const section = document.createElement('section');
+    section.className = 'home-section home-mix-section';
+    const heading = document.createElement('h2');
+    heading.className = 'home-section-title';
+    heading.textContent = title;
+    const row = document.createElement('div');
+    row.className = 'home-mix-row';
+    for (const mix of available) {
+      const button = actionButton(mix.title, '', async () => {
+        let tracks = mix.tracks;
+        if (mix.week !== undefined) {
+          if (mix.week !== MusicBoxCore.mixWeek(Date.now())) { void loadHomeData(); return; }
+          const [playlists, favorites] = await storage.readLibrary();
+          const offline = await storage.getAllOfflineTracks();
+          tracks = MusicBoxCore.discoveryTracks(tracks, [...playlists.flatMap(p => p.tracks || []), ...favorites, ...offline], 24);
+        }
+        if (!host.isConnected || !tracks.length) return;
+        if (window.MusicBoxConnect?.isControllingRemote() &&
+            window.MusicBoxConnect.handleRemotePlayTrack(tracks[0], tracks, 0, {sourceType: 'search', sourceName: mix.title})) return;
+        const first = setPlaybackQueue(tracks);
+        if (first) playTrack(first, true, true);
+      }, 'home-mix-card');
+      const cover = document.createElement('span');
+      cover.className = 'home-mix-cover';
+      const thumbs = [...new Set(mix.tracks.map(track => track.thumbnail).filter(Boolean))].slice(0, 4);
+      if (thumbs.length >= 4) cover.classList.add('is-collage');
+      for (const src of thumbs.length >= 4 ? thumbs : thumbs.slice(0, 1)) {
+        const image = document.createElement('img');
+        image.src = src;
+        image.alt = '';
+        image.loading = 'lazy';
+        image.addEventListener('error', () => image.remove(), { once: true });
+        cover.append(image);
+      }
+      const play = document.createElement('span');
+      play.className = 'home-mix-play';
+      const icon = document.createElement('img');
+      icon.src = 'icons/play.svg';
+      icon.alt = '';
+      play.append(icon);
+      cover.append(play);
+      const name = document.createElement('strong');
+      name.textContent = mix.title;
+      const details = document.createElement('small');
+      const tr = text => typeof window.translateText === 'function' ? window.translateText(text) : text;
+      const count = mix.tracks.length === 1 ? tr('1 canción') : tr('{count} canciones').replace('{count}', mix.tracks.length);
+      const description = mix.artist ? tr('{artist} y artistas similares').replace('{artist}', mix.artist) : tr(mix.description || '');
+      details.textContent = description ? `${description} · ${count}` : count;
+      if (mix.artist) name.textContent = tr('Mix de {artist}').replace('{artist}', mix.artist);
+      button.replaceChildren(cover, name, details);
+      button.setAttribute('aria-label', `${mix.title}, ${count}`);
+      row.append(button);
+    }
+    section.append(heading, row);
+    host.append(section);
   }
 }
 
@@ -2242,6 +2413,12 @@ function renderHomeArtists(artists) {
     bubble.addEventListener("click", () => {
       loadArtistView(art.browse_id, art.name, art.photo);
     });
+    bubble.querySelector(".artist-bubble-img")?.addEventListener("error", (e) => {
+      const fallback = document.createElement("div");
+      fallback.className = "artist-bubble-fallback";
+      fallback.textContent = (art.name || "?").charAt(0).toUpperCase();
+      e.currentTarget.replaceWith(fallback);
+    }, { once: true });
     row.appendChild(bubble);
   });
 }
@@ -2251,7 +2428,7 @@ function renderHomeForYou(songs) {
   if (!grid) return;
   grid.innerHTML = "";
 
-  if (!songs || songs.length === 0) {
+  if (!Array.isArray(songs) || songs.length === 0) {
     grid.innerHTML = `<div style="color:var(--text-muted);grid-column:1/-1;">No hay canciones recomendadas en este momento.</div>`;
     return;
   }
@@ -2272,7 +2449,7 @@ function createForYouCard(track) {
 
   card.innerHTML = `
     <div class="for-you-cover-wrap">
-      <img src="${escapeHTML(track.thumbnail)}" class="for-you-cover" loading="lazy" alt="${escapeHTML(track.title)}" />
+      <img src="${escapeHTML(track.thumbnail || 'icons/music.svg')}" class="for-you-cover" loading="lazy" alt="${escapeHTML(track.title)}" />
       <div class="for-you-play-overlay">
         <img src="icons/play.svg" class="for-you-play-icon" alt="Play" />
       </div>
@@ -2288,6 +2465,10 @@ function createForYouCard(track) {
       </button>
     </div>
   `;
+
+  card.querySelector(".for-you-cover")?.addEventListener("error", (e) => {
+    e.currentTarget.src = "icons/music.svg";
+  }, { once: true });
 
   card.addEventListener("click", (e) => {
     if (e.target.closest(".for-you-actions")) return;
@@ -2589,7 +2770,7 @@ function createTrackRow(track, isOfflineView = false, removeFromPlaylist = null)
 
   row.innerHTML = `
     <div class="row-cover-wrap">
-      <img src="${escapeHTML(track.thumbnail)}" class="row-cover" loading="lazy" alt="${escapeHTML(track.title)}" />
+      <img src="${escapeHTML(track.thumbnail || 'icons/music.svg')}" class="row-cover" loading="lazy" alt="${escapeHTML(track.title)}" />
     </div>
     <div class="row-details">
       <div class="row-title">${escapeHTML(track.title)}</div>
@@ -2609,6 +2790,8 @@ function createTrackRow(track, isOfflineView = false, removeFromPlaylist = null)
       </button>
     </div>
   `;
+  const cover = row.querySelector(".row-cover");
+  cover.addEventListener("error", () => { cover.src = "icons/music.svg"; }, { once: true });
 
   row.addEventListener("click", (e) => {
     if (e.target.closest(".row-actions")) return;
@@ -2629,7 +2812,7 @@ function createTrackRow(track, isOfflineView = false, removeFromPlaylist = null)
   });
 
   storage.getOfflineTrack(track.id).then(stored => {
-    if (!stored) return;
+    if (!stored?.audioBlob?.size) return;
     const badge = row.querySelector(".row-download-state");
     badge.dataset.source = stored.folder ? "folder" : "downloaded";
     paintTrackDownload(row);
@@ -2640,7 +2823,6 @@ function createTrackRow(track, isOfflineView = false, removeFromPlaylist = null)
   dlBtn?.addEventListener("click", async (e) => {
     e.stopPropagation();
     await storage.removeOfflineTrack(track.id);
-    completedDownloads.delete(track.id);
     showToast(`Eliminada de descargas: ${track.title}`);
     loadDownloadsView();
   });
@@ -2956,27 +3138,28 @@ async function loadHistoryView() {
 async function loadArtistView(browseId, name, photo = "") {
   const container = document.getElementById("main-content");
   container.innerHTML = `
-    <button class="icon-btn" id="artist-back-btn" style="margin-bottom:16px;" title="Volver">
-      <img src="icons/back.svg" alt="Volver">
+    <article class="artist-profile">
+    <button class="icon-btn artist-profile-back" id="artist-back-btn" title="Volver" aria-label="Volver">
+      <img src="icons/back.svg" alt="">
     </button>
 
-    <div class="artist-page-header">
-      <img src="${escapeHTML(photo || 'logo_complete.png')}" class="artist-header-avatar" id="artist-avatar" alt="${escapeHTML(name)}" />
+    <header class="artist-page-header">
+      <img src="${escapeHTML(photo || 'logo_complete.png')}" class="artist-header-avatar" id="artist-avatar" alt="" />
       <div class="artist-header-info">
         <h1 class="artist-header-name" id="artist-name">${escapeHTML(name)}</h1>
-        <div class="artist-header-subs" id="artist-subs">Cargando información del artista...</div>
-        <div style="margin-top:10px;">
-          <button class="pill-btn-accent" id="artist-play-all-btn" style="display:none;">
-            <img src="icons/play.svg" style="width:16px;height:16px;filter:brightness(0) invert(1);" alt="">
-            <span>Reproducir</span>
-          </button>
-        </div>
+        <div class="artist-header-subs" id="artist-subs"></div>
       </div>
-    </div>
+      <div class="artist-header-actions" id="artist-actions" hidden>
+        <button class="pill-btn-accent" id="artist-play-all-btn" hidden>
+          <img src="icons/play.svg" alt="">
+          <span>Reproducir</span>
+        </button>
+      </div>
+    </header>
 
     <div class="home-section">
       <div class="home-section-header">
-        <span class="home-section-title">Canciones más escuchadas</span>
+        <h2 class="home-section-title" id="artist-songs-title">Canciones más escuchadas</h2>
       </div>
       <div class="tracks-list" id="artist-top-songs">
         ${Array(5).fill('<div class="row-item skeleton"></div>').join("")}
@@ -2996,21 +3179,37 @@ async function loadArtistView(browseId, name, photo = "") {
       </div>
       <div class="albums-scroll-row" id="artist-singles-row"></div>
     </div>
+    </article>
   `;
 
-  document.getElementById("artist-back-btn").addEventListener("click", () => {
+  const profile = container.firstElementChild;
+  container.scrollTop = 0;
+  const avatar = profile.querySelector("#artist-avatar");
+  avatar.addEventListener("error", () => {
+    if (avatar.getAttribute("src") !== "logo_complete.png") avatar.src = "logo_complete.png";
+  });
+  const topContainer = profile.querySelector("#artist-top-songs");
+  const trackRow = track => {
+    const row = createTrackRow(track);
+    if (!(Number(track.duration) > 0)) row.querySelector(".row-duration").textContent = "";
+    return row;
+  };
+  profile.querySelector("#artist-back-btn").addEventListener("click", () => {
     loadHomeView();
   });
 
   try {
     const resp = await fetch(apiUrl(`api/artist/${browseId}`));
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
+    if (!profile.isConnected) return;
 
-    if (data.photo) document.getElementById("artist-avatar").src = data.photo;
+    if (data.photo) avatar.src = data.photo;
     if (data.name) document.getElementById("artist-name").textContent = data.name;
     document.getElementById("artist-subs").textContent = data.subscribers ? `${data.subscribers} suscriptores` : "";
 
     const playAllBtn = document.getElementById("artist-play-all-btn");
+    const actions = profile.querySelector("#artist-actions");
     if (data.songs_playlist) {
       const all = actionButton('Todas las canciones', '', async () => {
         all.disabled = true;
@@ -3018,16 +3217,19 @@ async function loadArtistView(browseId, name, photo = "") {
           const response = await fetch(apiUrl(`api/playlist/${encodeURIComponent(data.songs_playlist)}`));
           if (!response.ok) throw new Error();
           const tracks = await response.json();
-          const list = document.getElementById('artist-top-songs');
-          if (!list) return;
-          list.replaceChildren(...tracks.map(t => createTrackRow(t)));
-        } catch { showToast('No se pudieron cargar las canciones. Reintenta.'); }
+          if (!profile.isConnected) return;
+          if (!tracks.length) throw new Error("Empty artist playlist");
+          topContainer.replaceChildren(...tracks.map(trackRow));
+          profile.querySelector("#artist-songs-title").textContent = "Todas las canciones";
+        } catch { if (profile.isConnected) showToast('No se pudieron cargar las canciones. Reintenta.'); }
         finally { all.disabled = false; }
       }, 'pill-btn');
       playAllBtn.after(all);
+      actions.hidden = false;
     }
     if (data.top_songs && data.top_songs.length > 0) {
-      playAllBtn.style.display = "inline-flex";
+      actions.hidden = false;
+      playAllBtn.hidden = false;
       playAllBtn.onclick = () => {
         if (window.MusicBoxConnect?.isControllingRemote()) {
           window.MusicBoxConnect.handleRemotePlayTrack(data.top_songs[0], data.top_songs, 0, {
@@ -3042,11 +3244,8 @@ async function loadArtistView(browseId, name, photo = "") {
     }
 
     // Top canciones
-    const topContainer = document.getElementById("artist-top-songs");
-    topContainer.innerHTML = "";
-    (data.top_songs || []).forEach((t) => {
-      topContainer.appendChild(createTrackRow(t));
-    });
+    topContainer.replaceChildren(...(data.top_songs || []).map(trackRow));
+    if (!topContainer.childElementCount) topContainer.textContent = "No hay canciones destacadas.";
 
     // Álbumes
     if (data.albums && data.albums.length > 0) {
@@ -3084,6 +3283,8 @@ async function loadArtistView(browseId, name, photo = "") {
       });
     }
   } catch (err) {
+    if (!profile.isConnected) return;
+    topContainer.textContent = "No se pudo cargar el artista.";
     console.error("Error al cargar artista:", err);
   }
 }
@@ -3509,7 +3710,6 @@ async function deleteTrackFromDevice(track) {
     : "Se eliminará la copia guardada en este navegador. La canción seguirá en tus playlists.");
   if (!accepted) return;
   await storage.removeOfflineTrack(track.id);
-  completedDownloads.delete(track.id);
   if (local) {
     for (const playlist of await storage.getAllPlaylists()) {
       if (!(playlist.tracks || []).some((item) => item.id === track.id)) continue;
@@ -4158,50 +4358,81 @@ function openNewPlaylistModal() {
   };
 }
 
-// `moveFrom` (la función de quitar de la playlist de origen, con `playlistId`) convierte «Agregar» en «Mover a otra playlist».
+// Both actions use the same picker. The storage transaction checks that the selected playlists still exist.
 async function openAddToPlaylistModal(track, moveFrom = null) {
   const modal = document.getElementById("add-to-playlist-modal");
   const pickerList = document.getElementById("playlists-picker-list");
+  const translate = text => window.translateText?.(text) || text;
+  const source = moveFrom && { id: moveFrom.playlistId, favorite: moveFrom.favorite };
+  const request = {};
+  modal.playlistRequest = request;
+  pickerList.replaceChildren();
+  modal.querySelector(".modal-title").textContent = translate(source ? "Mover a otra playlist" : "Agregar a playlist");
   modal.style.display = "flex";
-  modal.querySelector(".modal-title").textContent = moveFrom ? "Mover a otra playlist" : "Agregar a Playlist";
 
-  const close = () => (modal.style.display = "none");
+  const close = () => {
+    modal.playlistRequest = null;
+    modal.style.display = "none";
+  };
   document.getElementById("close-add-playlist-btn").onclick = close;
   document.getElementById("cancel-add-playlist-btn").onclick = close;
 
-  const playlists = (await storage.getAllPlaylists()).filter((pl) => !moveFrom || pl.id !== moveFrom.playlistId);
-  pickerList.innerHTML = "";
-
-  if (playlists.length === 0) {
-    pickerList.innerHTML = `<div style="color:var(--text-muted);text-align:center;padding:16px;">${moveFrom
-      ? "Crea otra playlist para mover la canción."
-      : "No tienes playlists. Crea una primero en Mi música."}</div>`;
-    return;
+  const [playlists, favorites] = await Promise.all([storage.getAllPlaylists(), storage.getAllFavorites()]);
+  if (modal.playlistRequest !== request) return;
+  const destinations = [{ id: "favorites", name: "Favoritos", favorite: true, tracks: favorites }, ...playlists]
+    .filter(playlist => playlist.id !== source?.id);
+  if (!destinations.length) {
+    const empty = document.createElement("p");
+    empty.className = "text-muted";
+    empty.textContent = translate("Crea otra playlist para mover la canción");
+    pickerList.append(empty);
   }
-
-  playlists.forEach((pl) => {
-    const item = document.createElement("div");
+  let saving = false;
+  for (const playlist of destinations) {
+    const item = document.createElement("button");
+    item.type = "button";
     item.className = "context-item";
-    item.innerHTML = `
-      <img src="${escapeHTML(pl.thumbnail || (pl.tracks || []).find(row => row.thumbnail)?.thumbnail || 'icons/playlist.svg')}" class="playlist-picker-cover" alt="" />
-      <span>${escapeHTML(pl.name)} (${(pl.tracks || []).length})</span>
-    `;
-    item.querySelector('img').onerror = event => { event.currentTarget.onerror=null; event.currentTarget.src='icons/playlist.svg'; };
+    const image = document.createElement("img");
+    image.className = "playlist-picker-cover";
+    image.alt = "";
+    const fallback = playlist.favorite ? "icons/heart_filled.svg" : "icons/playlist.svg";
+    const candidates = [...new Set([playlist.thumbnail, ...(playlist.tracks || []).map(row => row.thumbnail)].filter(Boolean)), fallback];
+    const nextCover = () => {
+      const url = candidates.shift();
+      image.onerror = candidates.length ? nextCover : null;
+      image.src = url;
+    };
+    nextCover();
+    const label = document.createElement("span");
+    label.textContent = (playlist.favorite ? translate(playlist.name) : playlist.name) + " (" + (playlist.tracks?.length || 0) + ")";
+    item.append(image, label);
     item.addEventListener("click", async () => {
-      pl.tracks = pl.tracks || [];
-      if (!pl.tracks.some((t) => t.id === track.id)) {
-        pl.tracks.push(track);
-        await storage.savePlaylist(pl);
-        if (pl.autoDownload && !verificationMode) runAutoDownloads();
-        showToast(moveFrom ? `Movida a "${pl.name}"` : `Agregada a "${pl.name}"`);
-      } else {
-        showToast(`Ya está en "${pl.name}"`);
+      if (saving || modal.playlistRequest !== request) return;
+      saving = true;
+      pickerList.setAttribute("aria-busy", "true");
+      try {
+        const result = await storage.changePlaylistMembership(track, playlist, source);
+        if (!result) throw new Error("Playlist membership changed");
+        if (modal.playlistRequest === request) close();
+        if (source) {
+          const message = translate("Movida a «{name}»").replace("{name}", playlist.name);
+          showToast(message);
+          await moveFrom(result);
+        } else {
+          const pattern = result.added ? "Agregada a «{name}»" : "Ya estaba en «{name}»";
+          showToast(translate(pattern).replace("{name}", playlist.name));
+        }
+        if (result.added && result.autoDownload && !verificationMode) runAutoDownloads();
+      } catch (error) {
+        console.warn("[MusicBox] No se pudo actualizar la playlist:", error);
+        showToast(translate(source ? "No se pudo mover la canción." : "No se pudo agregar la canción."));
+      } finally {
+        saving = false;
+        pickerList.removeAttribute("aria-busy");
       }
-      close();
-      await moveFrom?.();
     });
-    pickerList.appendChild(item);
-  });
+    pickerList.append(item);
+  }
 }
 
 function formatDuration(sec) {

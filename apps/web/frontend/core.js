@@ -1,9 +1,15 @@
 /* Shared MusicBox identities and three-way cloud merge. No Firebase dependency. */
 (function (root) {
   const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const object = value => value && typeof value === 'object' && !Array.isArray(value);
-  function merge(base, local, remote) {
+  function equal(a, b) {
+    if (a === b) return true;
+    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((value, index) => equal(value, b[index]));
+    if (!object(a) || !object(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && equal(a[key], b[key]));
+  }
+  function mergeValues(base, local, remote) {
     if (equal(local, base)) return clone(remote);
     if (equal(remote, base)) return clone(local);
     if (local === undefined) return clone(remote);
@@ -19,18 +25,46 @@
       const result = {};
       for (const key of new Set([...Object.keys(remote), ...Object.keys(local), ...Object.keys(base || {})])) {
         if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
-        let value = merge(base?.[key], local[key], remote[key]);
-        if(key==='entryAddedAt'){
-          value={};
-          for(const source of [base?.[key]||{},local[key]||{},remote[key]||{}])for(const [name,dates] of Object.entries(source)){
-            value[name]||={};for(const [entry,at] of Object.entries(dates))value[name][entry]=Math.max(value[name][entry]||0,Number(at)||0);
-          }
-        }
+        const value = mergeValues(base?.[key], local[key], remote[key]);
         if (value !== undefined) result[key] = value;
       }
       return result;
     }
     return clone(local);
+  }
+
+  function merge(base, local, remote) {
+    const inputs = [base, local, remote];
+    if (!inputs.some(value => object(value?.playlists))) return mergeValues(base, local, remote);
+    const metadata = Object.assign(Object.create(null), ...inputs.map(value => value?.onlineTracks));
+    const sections = inputs.map(value => {
+      if (!object(value?.playlists)) return value;
+      const playlists = {};
+      const entryAddedAt = {};
+      for (const [name, entries] of Object.entries(value.playlists)) {
+        if (!Array.isArray(entries) || ['__proto__', 'constructor', 'prototype'].includes(name)) continue;
+        const dates = Object.create(null);
+        playlists[name] = [...new Set(entries.map(entry => {
+          const id = typeof entry === 'string' && (entry.match(/\[([A-Za-z0-9_-]{11})\]/)?.[1] || entry);
+          const key = /^[A-Za-z0-9_-]{11}$/.test(id || '') && (metadata[id] || metadata['youtube:' + id])
+            ? 'youtube:' + id : entry;
+          const date = Number(value.entryAddedAt?.[name]?.[entry]) || 0;
+          const previous = dates[key] || 0;
+          dates[key] = date && previous ? Math.min(date, previous) : date || previous;
+          return key;
+        }))];
+        entryAddedAt[name] = dates;
+      }
+      return { ...value, playlists, ...(value.entryAddedAt && { entryAddedAt }) };
+    });
+    const result = mergeValues(...sections);
+    if (result && sections.some(value => value?.entryAddedAt)) {
+      result.entryAddedAt = Object.fromEntries(Object.entries(result.playlists || {}).map(([name, entries]) => [
+        name, Object.fromEntries(entries.map(entry => [entry,
+          Math.max(...sections.map(value => value?.entryAddedAt?.[name]?.[entry] || 0))]))
+      ]));
+    }
+    return result;
   }
   function track(entry, online = {}) {
     if (object(entry)) return { ...entry, artist: entry.artist || entry.channel || entry.subtitle || '' };
@@ -172,7 +206,27 @@
       return {millis,qualified};
     }
   }
-  const api = { merge, track, entryKey, playlistView, sortTracks, section, escape, mergeStats, mergeActivity, ListeningClock };
+  const mixWeek = now => Math.floor((now + 3 * 86400000) / (7 * 86400000));
+  function discoveryTracks(candidates, owned = [], limit = 30) {
+    const key = value => entryKey(String(value || '').replace(/^youtube:/, ''));
+    const title = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '')
+      .toLowerCase().replace(/[(\[][^)\]]*[)\]]/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+    const ids = new Set(owned.map(value => key(value?.id)));
+    const titles = new Set(owned.map(value => title(value.title)).filter(Boolean));
+    const result = [];
+    for (const value of candidates) {
+      const id = key(value?.id);
+      const name = title(value?.title);
+      if (!/^youtube:[A-Za-z0-9_-]{11}$/.test(id) || !name || value.kind === 'video' ||
+          Number(value.duration) > 600 || ids.has(id) || titles.has(name)) continue;
+      ids.add(id);
+      titles.add(name);
+      result.push(value);
+      if (result.length >= limit) break;
+    }
+    return result;
+  }
+  const api = { equal, merge, track, entryKey, playlistView, sortTracks, section, escape, mergeStats, mergeActivity, ListeningClock, mixWeek, discoveryTracks };
   root.MusicBoxCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

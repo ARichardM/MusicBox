@@ -27,7 +27,8 @@ public class SharedMusicDeviceTest {
 
     @Before public void avoidPermissionPromptsFromBlockingNavigation() {
         context.getSharedPreferences("downloader", Context.MODE_PRIVATE).edit()
-                .putBoolean("asked_notifications", true).commit();
+                // Sin el borrador que dejan otras pruebas: el campo debe reflejar solo lo compartido aquí.
+                .putBoolean("asked_notifications", true).remove("links").commit();
         context.getSharedPreferences("musicbox_prefs", Context.MODE_PRIVATE).edit()
                 .putBoolean("all_permissions_requested_v1", true).commit();
     }

@@ -115,6 +115,13 @@
                                 android:orientation="horizontal" />
                         </HorizontalScrollView>
 
+                        <LinearLayout
+                            android:id="@+id/homeMixes"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone" />
+
                         <!-- Section 0: Para ti (recomendaciones) -->
                         <LinearLayout
                             android:id="@+id/sectionForYou"
@@ -466,16 +473,16 @@
                         android:contentDescription="@string/nueva_playlist" android:visibility="gone"
                         android:background="?attr/selectableItemBackgroundBorderless"/>
                 </LinearLayout>
-                <LinearLayout android:id="@+id/collectionControls" android:layout_width="match_parent"
+                <cl.arichard.descargador.util.CollectionControlsLayout android:id="@+id/collectionControls" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:orientation="vertical">
-                <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="44dp"
                     android:layout_marginTop="16dp" android:background="@drawable/bg_search_field"
                     android:gravity="center_vertical" android:paddingStart="14dp" android:paddingEnd="14dp">
                     <ImageView android:contentDescription="@null" android:importantForAccessibility="no" android:layout_width="18dp" android:layout_height="18dp"
                         android:src="@drawable/ic_search"/>
                     <EditText android:id="@+id/inputSearchLibrary"
                         android:inputType="text"
-                        android:layout_width="0dp" android:layout_height="match_parent"
+                        android:layout_width="0dp" android:layout_height="wrap_content" android:minHeight="44dp"
                         android:layout_weight="1"
                         android:background="@null" android:layout_marginStart="10dp"
                         android:hint="@string/filtrar_canciones_artistas_carpetas" android:textColorHint="@color/text_muted"
@@ -511,11 +518,11 @@
                         android:textColor="@color/text_secondary" android:textSize="13sp"/>
                 </LinearLayout>
                 <LinearLayout android:id="@+id/layoutLibraryTools"
-                    android:layout_width="match_parent" android:layout_height="48dp"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
                     android:layout_marginTop="4dp" android:visibility="gone"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <LinearLayout android:id="@+id/btnLibrarySort"
-                        android:layout_width="wrap_content" android:layout_height="32dp"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="32dp"
                         android:layout_gravity="start|center_vertical" android:gravity="center_vertical"
                         android:paddingStart="10dp" android:paddingEnd="12dp"
                         android:background="@drawable/bg_auto_dl_pill" android:clickable="true" android:focusable="true">
@@ -566,7 +573,7 @@
                 <cl.arichard.descargador.util.PlaylistSuggestionsView android:id="@+id/playlistSuggestions"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:layout_marginTop="6dp" android:visibility="gone"/>
-                </LinearLayout>
+                </cl.arichard.descargador.util.CollectionControlsLayout>
             </LinearLayout>
 
             <cl.arichard.descargador.util.CollectionSwipeLayout android:id="@+id/libraryContentSwipe"

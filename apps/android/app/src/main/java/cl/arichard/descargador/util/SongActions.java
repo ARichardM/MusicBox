@@ -32,10 +32,9 @@ public final class SongActions {
             return;
         }
         PlaylistPicker.show(activity, Tr.t("Mover a otra playlist"), false, source, destination -> {
-            if (manager.moveSongToPlaylist(source, destination, song.getPath())) {
+            if (manager.moveSongToPlaylist(source, destination, song)) {
                 message(activity, Tr.t("Canción movida a ") + Tr.name(destination));
                 changed.run();
-                if (song.isOnline() && manager.isAutoDownloadEnabled(destination)) download(activity, song, changed);
             }
         });
     }

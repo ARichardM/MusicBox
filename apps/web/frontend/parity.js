@@ -1,7 +1,6 @@
 /* Browser interactions following the existing QML interface. */
 const downloadJobs = new Map();
 const autoDownloadBatches = new Map();
-const completedDownloads = new Set();
 let downloadPaintFrame = 0;
 
 function paintTrackDownload(row) {
@@ -9,7 +8,7 @@ function paintTrackDownload(row) {
   if (!badge) return;
   const id = row.dataset.trackId;
   const job = downloadJobs.get(id);
-  const source = badge.dataset.source || (completedDownloads.has(id) ? 'downloaded' : '');
+  const source = badge.dataset.source || '';
   badge.hidden = !job && !source;
   badge.className = 'row-download-state ' + (job ? (job.progress === null ? 'transfer transfer-unknown' : 'transfer') : source);
   badge.style.setProperty('--track-progress', (job?.progress || 0) + '%');
@@ -28,7 +27,6 @@ function scheduleDownloadFeedback() {
 }
 function downloadHistory() { try { return JSON.parse(localStorage.getItem('musicbox_download_history') || '[]'); } catch { return []; } }
 function recordDownload(job, status, message='') {
-  if (status === 'done') completedDownloads.add(job.track.id);
   const entries=downloadHistory();entries.unshift({track:{id:job.track.id,title:job.track.title,artist:job.track.artist,thumbnail:job.track.thumbnail},format:job.format,quality:job.quality,status,message,at:Date.now()});
   localStorage.setItem('musicbox_download_history',JSON.stringify(entries.slice(0,100)));
 }
@@ -898,14 +896,24 @@ document.addEventListener('DOMContentLoaded', () => {
     animateCover(before, expandedFrame());
   };
   // El zoom elegido se recuerda: al abrir de nuevo el reproductor grande vuelve como se dejó.
+  let wasPlayerExpanded = document.body.classList.contains('player-expanded');
   new MutationObserver(()=>{
     syncLyricsHost();
     const expanded=document.body.classList.contains('player-expanded');
+    const exitedExpanded = wasPlayerExpanded && !expanded;
+    wasPlayerExpanded = expanded;
     if(expanded&&localStorage.getItem('musicbox_lyrics_open')!=='0'&&modeLyricsReady&&!state.lyricsOpen){
       state.lyricsOpen=true;
       document.getElementById('lyrics-drawer')?.classList.add('open');
       document.getElementById('lyrics-toggle-btn')?.classList.add('active');
       document.body.classList.add('lyrics-open');
+      paintModes();
+    } else if (exitedExpanded && state.lyricsOpen && matchMedia('(max-width:680px), (pointer:coarse) and (max-height:600px)').matches) {
+      state.lyricsOpen = false;
+      document.getElementById('lyrics-drawer')?.classList.remove('open');
+      document.getElementById('lyrics-toggle-btn')?.classList.remove('active');
+      document.body.classList.remove('lyrics-open');
+      window.syncSideDrawerState?.();
       paintModes();
     }
     if(coverRest&&!expanded)restoreCover(false);
@@ -1088,7 +1096,7 @@ async function reconcileAutoDownloads() {
       if (!playlist.autoDownload) continue;
       const tracks = [];
       for (const track of playlist.tracks || []) {
-        if (/^[A-Za-z0-9_-]{11}$/.test(track.id) && !await storage.getOfflineTrack(track.id)) tracks.push(track);
+        if (/^[A-Za-z0-9_-]{11}$/.test(track.id) && !(await storage.getOfflineTrack(track.id))?.audioBlob?.size) tracks.push(track);
       }
       if (!tracks.length) continue;
       const batch = { total: tracks.length, done: 0, activeId: '', phase: 'running' };
@@ -1099,7 +1107,7 @@ async function reconcileAutoDownloads() {
         if (!navigator.onLine) break;
         batch.activeId = track.id;
         lastDownloadFailure = null;
-        const saved = await storage.getOfflineTrack(track.id) ||
+        const saved = (await storage.getOfflineTrack(track.id))?.audioBlob?.size ||
           (!downloadJobs.has(track.id) && await downloadTrackForOffline(track, null, true));
         if (saved) batch.done++;
         scheduleDownloadFeedback();

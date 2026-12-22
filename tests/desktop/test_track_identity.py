@@ -27,6 +27,19 @@ class TrackIdentityTest(unittest.TestCase):
         ids = match_local_ids(rows, tracks)
         self.assertEqual(ids, {"C:/m/Luis_Jara.mp3": "n0vo-mLGe6I"})
 
+    def test_ambiguous_legacy_matches_require_an_existing_link_or_filename_id(self):
+        tracks = normalize_online_tracks({
+            "n0vo-mLGe6I": {"title": "La canción"},
+            "zTDeEJyCmNA": {"title": "La canción"},
+        })
+        explicit = "C:/m/elegida.mp3"
+        named = "C:/m/otra [zTDeEJyCmNA].mp3"
+        rows = [{"path": path, "title": "La canción"} for path in (explicit, named, "C:/m/legado.mp3")]
+        self.assertEqual(match_local_ids(rows, tracks, known={explicit: "n0vo-mLGe6I"}),
+                         {explicit: "n0vo-mLGe6I", named: "zTDeEJyCmNA"})
+        duplicates = [{"path": path, "title": "La canción"} for path in (explicit, "C:/m/legado.mp3")]
+        self.assertEqual(match_local_ids(duplicates, {"youtube:n0vo-mLGe6I": tracks["youtube:n0vo-mLGe6I"]}), {})
+
     def test_playlist_entries_are_unified_without_duplicates(self):
         tracks = normalize_online_tracks(ANDROID)
         playlists = {"Favoritos": ["youtube:n0vo-mLGe6I", "C:/m/Luis_Jara.mp3", "C:/m/solo.mp3"]}

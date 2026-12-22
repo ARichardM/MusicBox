@@ -2,7 +2,9 @@ package cl.arichard.descargador.data;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /** Mezcla de tres vías equivalente a playlist_sync.py; una copia antigua no borra adiciones que nunca vio. */
@@ -74,6 +76,21 @@ public final class PlaylistSync {
     }
 
     public static JSONObject merge(JSONObject base, JSONObject local, JSONObject remote) throws Exception {
+        return merge(base, local, remote, Collections.emptyMap());
+    }
+
+    public static JSONObject merge(JSONObject base, JSONObject local, JSONObject remote,
+                                   Map<String, String> verifiedAliases) throws Exception {
+        Set<String> videoIds = new LinkedHashSet<>();
+        for (JSONObject state : new JSONObject[]{base, local, remote}) {
+            if (state == null) continue;
+            for (String key : keys(state.optJSONObject("onlineTracks"))) {
+                videoIds.add(key.startsWith("youtube:") ? key.substring(8) : key);
+            }
+        }
+        base = canonicalize(base, videoIds, verifiedAliases);
+        local = canonicalize(local, videoIds, verifiedAliases);
+        remote = canonicalize(remote, videoIds, verifiedAliases);
         Object result = mergeValue(base == null ? new JSONObject() : base,
                 local == null ? new JSONObject() : local, remote == null ? new JSONObject() : remote);
         JSONObject merged = new JSONObject(result.toString());
@@ -95,6 +112,41 @@ public final class PlaylistSync {
             merged.put("entryAddedAt", dates);
         }
         return merged;
+    }
+
+    private static JSONObject canonicalize(JSONObject state, Set<String> videoIds,
+                                           Map<String, String> verifiedAliases) throws Exception {
+        if (state == null) return null;
+        JSONObject canonical = new JSONObject(state.toString());
+        JSONObject lists = canonical.optJSONObject("playlists");
+        JSONObject originalDates = state.optJSONObject("entryAddedAt");
+        JSONObject dates = canonical.optJSONObject("entryAddedAt");
+        for (String name : keys(lists)) {
+            JSONArray entries = lists.optJSONArray(name);
+            if (entries == null) continue;
+            LinkedHashSet<String> normalized = new LinkedHashSet<>();
+            JSONObject oldDates = originalDates == null ? null : originalDates.optJSONObject(name);
+            JSONObject newDates = new JSONObject();
+            for (int i = 0; i < entries.length(); i++) {
+                String entry = entries.getString(i);
+                String id = videoIds.contains(entry) ? entry : verifiedAliases.get(entry);
+                String key = id == null ? entry : "youtube:" + id;
+                normalized.add(key);
+                long date = oldDates == null ? 0 : oldDates.optLong(entry);
+                long existing = newDates.optLong(key);
+                if (date > 0 && (existing <= 0 || date < existing)) newDates.put(key, date);
+            }
+            lists.put(name, new JSONArray(normalized));
+            if (dates != null) dates.put(name, newDates);
+        }
+        JSONObject tracks = canonical.optJSONObject("onlineTracks");
+        for (String key : keys(tracks)) {
+            if (!key.startsWith("youtube:")) continue;
+            String id = key.substring(8);
+            if (!tracks.has(id)) tracks.put(id, tracks.get(key));
+            tracks.remove(key);
+        }
+        return canonical;
     }
 
     public static void appendAudit(JSONObject root, JSONObject previous, JSONObject current,

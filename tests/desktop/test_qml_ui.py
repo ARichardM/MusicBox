@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +24,163 @@ APP = QApplication.instance() or QApplication([])
 
 
 class QmlUiTests(unittest.TestCase):
+    def window_for(self, bridge):
+        QQuickStyle.setStyle("Material")
+        if os.environ.get("MUSICBOX_UI_PREVIEW_DIR"):
+            for filename in ("segoeui.ttf", "segoeuib.ttf", "consola.ttf"):
+                QFontDatabase.addApplicationFont(str(Path("C:/Windows/Fonts") / filename))
+            APP.setFont(QFont("Segoe UI", 10))
+        engine = QQmlApplicationEngine()
+        errors = []
+        engine.warnings.connect(lambda warnings: errors.extend(warning.toString() for warning in warnings))
+        bridge.attach_engine(engine)
+        engine.rootContext().setContextProperty("musicbox", bridge)
+        downloads = bridge.downloads = DownloadsController(bridge)
+        engine.rootContext().setContextProperty("downloads", downloads)
+        engine.addImageProvider("importer", ImporterImageProvider(downloads.importer))
+        engine.load(QUrl.fromLocalFile(str(module.CODE_DIR / "ui" / "Main.qml")))
+        self.assertTrue(engine.rootObjects(), "\n".join(errors))
+        window = engine.rootObjects()[0]
+        window.setProperty("splashVisible", False)
+        self.assertTrue(QTest.qWaitForWindowExposed(window))
+        window.requestActivate()
+        for timer in (bridge._listening_timer, bridge._device_timer, bridge._playback_session_timer):
+            timer.stop()
+        return engine, window, errors
+
+    def test_move_picker_click_commits_once_then_closes_and_keeps_the_playback_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QSettings(str(Path(directory) / "settings.ini"), QSettings.IniFormat)
+            with patch.object(module, "FirebaseDesktopClient", return_value=SimpleNamespace(refresh_token="", configured=False)):
+                bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            bridge._user = {"uid": "test-only"}
+            bridge._schedule_cloud_save = lambda: None
+            bridge._playback_origin = ("Origen", "")
+            track = Path(directory) / "Canción.mp3"
+            track.touch()
+            existing = Path(directory) / "Ya guardada.mp3"
+            existing.touch()
+            cover = QUrl.fromLocalFile(str(module.CODE_DIR / "ui" / "icons" / "music.svg")).toString()
+            bridge._library_all = [
+                {"path": str(track), "title": "Canción", "thumbnail": cover},
+                {"path": str(existing), "title": "Ya guardada", "thumbnail": cover},
+            ]
+            bridge._playlists.update(Origen=[str(track)], Destino=[str(existing)])
+            bridge._save_playlists()
+            bridge._library_playlist = "Origen"
+            bridge._apply_library_view()
+            engine, window, errors = self.window_for(bridge)
+            try:
+                window.setProperty("libraryPlaylist", "Origen")
+                window.setProperty("libraryFilter", "playlists")
+                window.setProperty("page", 1)
+                QTest.qWait(500)
+
+                def center(item):
+                    return item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+
+                icon = window.findChild(QObject, "sidebarNewPlaylistIcon")
+                button = window.findChild(QObject, "sidebarNewPlaylistButton")
+                self.assertGreater(button.width(), 44)
+                self.assertAlmostEqual(center(icon).y(), center(button).y(), delta=1)
+                window.setWidth(900)
+                QTest.qWait(300)
+                self.assertEqual(button.width(), 44)
+                self.assertEqual(center(icon), center(button))
+
+                rows = window.findChild(QObject, "libraryList")
+                row = rows.property("currentItem")
+                self.assertIsNotNone(row)
+                more = row.findChild(QObject, "trackMoreButton")
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, center(more))
+                QTest.qWait(260)
+                action = row.findChild(QObject, "moveTrackAction")
+                self.assertTrue(action.isVisible())
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, center(action))
+                QTest.qWait(310)
+                picker = window.findChild(QObject, "addToPlaylistDialog")
+                self.assertTrue(picker.property("opened"))
+
+                def descendants(item):
+                    yield item
+                    for child in item.childItems():
+                        yield from descendants(child)
+
+                choices = {item.property("text"): item for item in descendants(picker.property("contentItem"))
+                           if item.objectName() == "playlistPickerRow"}
+                self.assertEqual(set(choices), {"Favoritos", "Destino"})
+                artwork = choices["Destino"].findChild(QObject, "playlistPickerCover")
+                self.assertEqual(artwork.property("source"), QUrl(cover))
+                if preview_dir := os.environ.get("MUSICBOX_UI_PREVIEW_DIR"):
+                    self.assertTrue(window.grabWindow().save(str(Path(preview_dir) / "desktop-move-picker.png")))
+                notices = []
+                bridge.noticeChanged.connect(lambda: notices.append(bridge.notice.get("text")))
+                with patch.object(bridge, "_schedule_cloud_save") as save_cloud:
+                    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, center(choices["Destino"]))
+                    QTest.qWait(350)
+                    save_cloud.assert_called_once()
+                self.assertFalse(picker.property("visible"))
+                persisted = json.loads(QSettings(settings.fileName(), QSettings.IniFormat).value("playlistsData"))
+                self.assertEqual(persisted["Origen"], [])
+                self.assertEqual(persisted["Destino"], [str(existing), str(track)])
+                self.assertEqual(notices, ["Movida a «Destino»"])
+                self.assertEqual(bridge.playbackSourceName, "Origen")
+                self.assertFalse(errors, "\n".join(errors))
+            finally:
+                window.close()
+                engine.deleteLater()
+                APP.processEvents()
+
+    def test_wide_qr_appears_after_restore_failure_and_recovers_after_google_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QSettings(str(Path(directory) / "settings.ini"), QSettings.IniFormat)
+            cloud = SimpleNamespace(refresh_token="synthetic", configured=True, sign_in=lambda: None,
+                                    load_state=lambda: {})
+            with patch.object(module, "FirebaseDesktopClient", return_value=cloud):
+                bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            finished = threading.Event()
+            svg = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32"/></svg>'
+            tickets = [{"code": code, "poll_token": "test-token", "qr_svg": svg, "expires_in": 120}
+                       for code in ("FIRST1", "SECOND")]
+            engine, window, errors = self.window_for(bridge)
+            try:
+                def settled(condition):
+                    for _ in range(100):
+                        if condition():
+                            return True
+                        QTest.qWait(20)
+                    return False
+
+                def fail_google():
+                    raise RuntimeError("Google de prueba no disponible.")
+
+                cloud.sign_in = fail_google
+                with patch.object(module.musicbox_link, "start", side_effect=tickets) as start, \
+                        patch.object(module.musicbox_link, "wait", side_effect=lambda *a, **kw: (finished.wait(5), {"state": "cancelled"})[1]), \
+                        patch.object(module.musicbox_link, "cancel"):
+                    self.assertTrue(bridge.authBusy)
+                    self.assertEqual(bridge.linkState, "")
+                    bridge._apply_auth_result({}, "No se restauró la sesión.")
+                    self.assertTrue(settled(lambda: bridge.linkCode == "FIRST1"))
+                    qr = window.findChild(QObject, "linkQrImage")
+                    self.assertTrue(qr.property("source").toString().startswith("data:image/svg+xml"))
+                    bridge.signInGoogle()
+                    self.assertTrue(settled(lambda: bridge.linkCode == "SECOND"))
+                    self.assertEqual(start.call_count, 2)
+                    self.assertIn("Google", bridge.authError)
+                    self.assertTrue(settled(lambda: bool(qr.property("ready"))))
+                    if preview_dir := os.environ.get("MUSICBOX_UI_PREVIEW_DIR"):
+                        QTest.qWait(250)
+                        self.assertTrue(window.grabWindow().save(str(Path(preview_dir) / "desktop-qr.png")))
+                    window.close()
+                    bridge.cancelLinkLogin()
+                self.assertFalse(errors, "\n".join(errors))
+            finally:
+                finished.set()
+                window.close()
+                engine.deleteLater()
+                APP.processEvents()
+
     def test_suggestion_card_bounces_on_press_and_does_not_play_on_drag(self):
         QQuickStyle.setStyle("Material")
         engine = QQmlApplicationEngine()
@@ -851,6 +1009,67 @@ class QmlUiTests(unittest.TestCase):
             bridge.clearQueue()
             self.assertEqual(bridge.sideUpcoming, [])
 
+
+    def test_home_mixes_render_covers_and_weekly_skips_songs_saved_later(self):
+        from recommendations import mix_week
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QSettings(str(Path(directory) / "settings.ini"), QSettings.IniFormat)
+            with patch.object(module, "FirebaseDesktopClient", return_value=SimpleNamespace(refresh_token="", configured=False)):
+                bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            bridge._user = {"uid": "test-only"}
+            colors = ["#E4572E", "#17BEBB", "#FFC914", "#76B041", "#7768AE", "#3A86FF"]
+            covers = []
+            for index, color in enumerate(colors):
+                image = QImage(160, 160, QImage.Format_RGB32)
+                image.fill(QColor(color))
+                path = Path(directory) / f"cover{index}.png"
+                image.save(str(path))
+                covers.append(QUrl.fromLocalFile(str(path)).toString())
+
+            def song(index, prefix):
+                video_id = f"{prefix}{index:010d}"[-11:]
+                return {"id": video_id, "title": f"{prefix.upper()} canción {index}", "artist": "Ana",
+                        "thumbnail": covers[index % len(covers)], "duration": 200,
+                        "url": f"https://www.youtube.com/watch?v={video_id}"}
+
+            weekly = [song(i, "w") for i in range(6)]
+            settings.setValue("weeklyMix/test-only", json.dumps({"week": mix_week(time.time()), "tracks": weekly}))
+            bridge._for_you = {"owner": "weeklyMix/test-only", "songs": [], "artists": [], "mode": "seeds", "mixes": [
+                {"key": "seed", "seed": "Semilla", "artist": "Ana", "label": "ana", "tracks": [song(i, "q") for i in range(8)]}]}
+            bridge._favorites = {"youtube:" + weekly[0]["id"]}
+            bridge._home_loading = False
+            started = []
+            bridge._start_queue_track = lambda item: started.append(item)
+            engine, root, errors = self.window_for(bridge)
+            bridge.discoveryChanged.emit()
+            bridge.homeLoadingChanged.emit()
+            root.setProperty("page", 0)
+            QTest.qWait(900)
+            mixes = {mix["key"]: mix for mix in bridge.homeMixes}
+            self.assertEqual([row["id"] for row in mixes["weekly"]["tracks"]], [row["id"] for row in weekly[1:]])
+            self.assertEqual(mixes["seed"]["title"], "Mix de Ana")
+            self.assertIn("Ana y artistas similares", mixes["seed"]["description"])
+            def items(item):
+                for child in item.childItems():
+                    yield child
+                    yield from items(child)
+            rows = [row for row in items(root.contentItem()) if row.objectName() == "homeMixRow" and row.property("count")]
+            self.assertEqual(sorted(row.property("count") for row in rows), [1, 1, 1])
+            # Una canción guardada después de generar el mix desaparece también al reproducirlo.
+            bridge._favorites.add("youtube:" + weekly[1]["id"])
+            bridge.playHomeMix("weekly")
+            self.assertEqual([row["id"] for row in bridge._queue], [row["id"] for row in weekly[2:]])
+            self.assertEqual(started[0]["id"], weekly[2]["id"])
+            preview_dir = os.environ.get("MUSICBOX_UI_PREVIEW_DIR")
+            if preview_dir:
+                Path(preview_dir).mkdir(parents=True, exist_ok=True)
+                for width in (900, 1280):
+                    root.setProperty("width", width)
+                    root.setProperty("height", 760)
+                    QTest.qWait(900)
+                    self.assertTrue(root.grabWindow().save(str(Path(preview_dir) / f"home-mixes-{width}.png")))
+            self.assertFalse([error for error in errors if "Main.qml" in error and "Error transferring" not in error], errors)
 
 if __name__ == "__main__":
     unittest.main()

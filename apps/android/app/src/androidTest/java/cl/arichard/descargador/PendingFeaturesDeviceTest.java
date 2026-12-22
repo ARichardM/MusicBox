@@ -232,21 +232,43 @@ public class PendingFeaturesDeviceTest {
         waitFor(() -> samples.stream().noneMatch(song -> new File(song.getPath()).exists()));
     }
 
-    @Test public void removingTheTaskStopsPlaybackAndRemovesTheMediaNotification() throws Exception {
-        MainActivity activity = library();
-        List<Song> songs = MusicScanner.scanAllMusic(context);
-        action(() -> player.playSong(songs.get(0), new ArrayList<>(songs.subList(0, 3))));
-        waitFor(() -> main(player::isPlaying));
-        int task = activity.getTaskId();
+    private void removeTask(int task) {
         action(() -> {
             android.app.ActivityManager manager = (android.app.ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
             for (android.app.ActivityManager.AppTask appTask : manager.getAppTasks())
                 if (appTask.getTaskInfo().taskId == task) appTask.finishAndRemoveTask();
         });
-        waitFor(() -> main(() -> !player.isPlaying()));
-        assertFalse(main(player::isLoading));
+    }
+
+    /** Desde v2.5.2 quitar la app de Recientes solo detiene la música si estaba en pausa. */
+    @Test public void removingThePausedTaskStopsPlaybackAndRemovesTheMediaNotification() throws Exception {
+        MainActivity activity = library();
+        List<Song> songs = MusicScanner.scanAllMusic(context);
+        action(() -> player.playSong(songs.get(0), new ArrayList<>(songs.subList(0, 3))));
+        waitFor(() -> main(player::isPlaying));
+        action(player::pause);
+        waitFor(() -> main(() -> !player.isPlaying() && !player.shouldKeepServiceForeground()));
+        removeTask(activity.getTaskId());
         waitFor(() -> java.util.Arrays.stream(((android.app.NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE))
                 .getActiveNotifications()).noneMatch(notification -> notification.getId() == cl.arichard.descargador.service.MusicService.NOTIFICATION_ID));
+        assertFalse(main(player::isPlaying));
+        assertFalse(main(player::isLoading));
+        assertFalse(cl.arichard.descargador.service.MusicService.isInForeground());
+    }
+
+    /** Si está sonando, cerrar la tarea no debe cortar la música: sigue en segundo plano con su notificación. */
+    @Test public void removingThePlayingTaskKeepsMusicInTheBackground() throws Exception {
+        MainActivity activity = library();
+        List<Song> songs = MusicScanner.scanAllMusic(context);
+        Song longest = songs.get(0);
+        for (Song song : songs) if (song.getDuration() > longest.getDuration()) longest = song;
+        Song chosen = longest;
+        action(() -> player.playSong(chosen, java.util.Collections.singletonList(chosen)));
+        waitFor(() -> main(player::isPlaying));
+        removeTask(activity.getTaskId());
+        Thread.sleep(1500);
+        assertTrue("La música sigue tras cerrar la tarea", main(player::isPlaying));
+        assertTrue(cl.arichard.descargador.service.MusicService.isInForeground());
     }
 
     @Test public void tappingOutsideTheInlineQueueCollapsesItSmoothlyWithoutTriggeringThePlayer() throws Exception {

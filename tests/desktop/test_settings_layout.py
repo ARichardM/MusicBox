@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QObject, QSettings, QUrl, QMetaObject, Qt
+from PySide6.QtCore import QObject, QPoint, QPointF, QSettings, QUrl, QMetaObject, Qt
 from PySide6.QtGui import QImage, QColor
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -81,8 +81,7 @@ class SettingsLayoutTests(unittest.TestCase):
                             output=Path(os.environ["MUSICBOX_SETTINGS_PREVIEW_DIR"]);output.mkdir(parents=True,exist_ok=True)
                             image.save(str(output/f"desktop-settings-{width}-{'dark' if dark else 'light'}.png"))
                         QMetaObject.invokeMethod(dialog,"close",Qt.DirectConnection);QTest.qWait(160)
-                # A changed scroll position collapses the tools, stays settled,
-                # and reveals them again on an upward change.
+                # The tools follow wheel direction within the list viewport.
                 bridge._library_all=[{"path":f"/verification/{i}.mp3","title":f"Tema {i}","artist":"Prueba"} for i in range(60)]
                 bridge._playlists["Prueba"]=[row["path"] for row in bridge._library_all]
                 bridge.setLibraryPlaylist("Prueba")
@@ -90,15 +89,39 @@ class SettingsLayoutTests(unittest.TestCase):
                 window.raise_();window.requestActivate()
                 QTest.qWait(400)
                 rows=window.findChild(QObject,"libraryList");controls=window.findChild(QObject,"collectionControls")
-                for delta in (300,-100,300,-100):
-                    before=rows.property("contentY")
-                    rows.setProperty("contentY",before+delta)
-                    QTest.qWait(600)
-                    details=f"scroll={delta}, y={before} -> {rows.property('contentY')}, reveal={controls.property('reveal')}"
-                    if delta>0:
-                        self.assertTrue(window.property("collectionToolsHidden"),details);self.assertLess(controls.height(),1)
-                    else:
-                        self.assertFalse(window.property("collectionToolsHidden"),details);self.assertGreater(controls.height(),20)
+                def wheel(delta):
+                    point = rows.mapToScene(QPointF(200, rows.height() / 2))
+                    QTest.wheelEvent(window, point, QPoint(0, delta))
+
+                def visible_tools():
+                    top = controls.mapToItem(rows, QPointF()).y()
+                    return min(rows.height(), top + controls.height()) - max(0, top)
+
+                for width in (1180, 900):
+                    window.setWidth(width)
+                    QTest.qWait(300)
+                    viewport = (rows.y(), rows.height())
+                    for _ in range(2):
+                        wheel(-720)
+                        QTest.qWait(350)
+                        self.assertLessEqual(visible_tools(), 1)
+                        before = rows.property("contentY")
+                        wheel(240)
+                        QTest.qWait(45)
+                        first = (rows.property("contentY"), visible_tools())
+                        wheel(-480)
+                        QTest.qWait(60)
+                        second = (rows.property("contentY"), visible_tools())
+                        wheel(360)
+                        QTest.qWait(350)
+                        self.assertGreater(visible_tools(), 12,
+                                           f"{before=}, {first=}, {second=}, y={rows.property('contentY')}, {width=}")
+                        self.assertLess(abs(rows.property("contentY") - before), 400)
+                        self.assertEqual((rows.y(), rows.height()), viewport)
+                    rows.forceActiveFocus()
+                    index = rows.property("currentIndex")
+                    QTest.keyClick(window, Qt.Key_Down)
+                    self.assertGreater(rows.property("currentIndex"), index)
                 self.assertFalse(errors,"\n".join(errors))
             finally:
                 bridge._device_timer.stop();bridge._listening_timer.stop();window.close();engine.deleteLater();APP.processEvents()

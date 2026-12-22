@@ -1,5 +1,30 @@
 # Historial de versiones
 
+## 2.5.3 — 22 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **Inicio con mixes como YouTube Music y Spotify:** nuevas filas «Hecho para ti», «Mixes rápidos» y «Vuelve a escuchar». *Tu mix semanal* se arma solo con tus gustos, cambia cada lunes y nunca incluye canciones que ya tienes (descargas, Favoritos o playlists, también por alias de ID); los mixes rápidos llevan el nombre del artista y no repiten artista; *Tus más escuchadas* reúne lo que más reproduces. Tarjetas con portada en mosaico, botón de reproducir y cantidad de canciones.
+- **Movimiento de canciones sincronizado como una sola operación:** mover una canción entre playlists ya no la duplica ni la pierde entre dispositivos, y las playlists abiertas se actualizan sin recargar; se auditaron Favoritos, orden, creación, edición, cambios simultáneos y reconexión.
+- **«Descargada» solo cuando hay copia local:** el indicador ya no se contagia a otras canciones con el mismo título, también en la descarga automática y en archivos antiguos.
+- **Selector de playlists con portadas:** el botón + queda centrado en el panel plegado y desplegado, el selector excluye la playlist de origen y se cierra con un aviso al terminar de mover.
+- **Controles que se ocultan al desplazarse sin parpadeos:** búsqueda, filtros y sugerencias se ocultan y reaparecen con suavidad al cambiar de dirección o de tamaño de pantalla.
+
+### Windows y Web
+
+- **QR de acceso siempre disponible:** aparece solo y se regenera al caducar, al perder la conexión o si falla la restauración de la sesión.
+
+### Web
+
+- **Páginas de artista modernas y compactas:** foto de tamaño controlado, nombre destacado, acciones rápidas y las primeras canciones visibles al abrirla.
+- **Sesión estable:** se corrigen cierres de sesión inesperados y los intentos simultáneos de acceso con Google (dos clics abren un solo intento), y se limpian errores de consola.
+
+### Android
+
+- **Pantalla de reproducción en reposo al pausar:** dejaba de recalcular el diseño en cada cuadro mientras la música estaba en pausa, lo que gastaba batería e impedía que el sistema quedara inactivo.
+- **Pruebas de dispositivo al día:** se actualizaron las que habían quedado atrás de cambios anteriores (motor ExoPlayer, «Transiciones suaves», música que sigue al cerrar desde Recientes, teclas multimedia por el servicio de sesiones, reproducción automática frente a repetir) y cada prueba empieza desde un estado limpio.
+- Versión de aplicación `2.5.3` (`versionCode 41`).
+
 ## 2.5.2 — 18 de diciembre de 2026
 
 ### Android

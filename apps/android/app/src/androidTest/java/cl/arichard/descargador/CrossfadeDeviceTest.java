@@ -139,7 +139,8 @@ public class CrossfadeDeviceTest {
         android.app.Activity activity = InstrumentationRegistry.getInstrumentation().startActivitySync(
                 new Intent(context, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
         try {
-            android.view.View toggle = main(() -> find(activity.getWindow().getDecorView(), "Crossfade"));
+            // El interruptor se llama «Transiciones suaves» desde v2.4.10; se busca con la traducción activa.
+            android.view.View toggle = main(() -> find(activity.getWindow().getDecorView(), cl.arichard.descargador.util.Tr.t("Transiciones suaves")));
             assertNotNull("Settings must expose the Crossfade switch", toggle);
             main(() -> { toggle.performClick(); return true; });
             assertTrue("Turning it on stores a duration", context.getSharedPreferences("player", 0).getInt("crossfade_seconds", 0) > 0);

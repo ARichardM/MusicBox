@@ -85,32 +85,57 @@ async function stepWebPlaylist(step){
 }
 async function openPlayerSourcePicker(anchor){
   const existing=document.getElementById('player-source-popup');
-  if(existing){existing.closePopup?.();return;}
+  if(existing && !existing.inert){existing.closePopup();return;}
+  existing?.remove();
   const playlists=(await libraryData()).playlists||[];
-  if(!playlists.length)return;
+  if(!playlists.length || document.getElementById('player-source-popup'))return;
   const popup=document.createElement('div');
   popup.id='player-source-popup';
   popup.className='player-source-popup';
-  popup.setAttribute('role','listbox');
   anchor.classList.add('open');
   anchor.setAttribute('aria-expanded','true');
-  const close=()=>{
+  anchor.setAttribute('aria-controls','player-source-list');
+  const close=(restoreFocus=true)=>{
+    if(popup.inert)return;
+    if(restoreFocus)anchor.focus({preventScroll:true});
+    popup.inert=true;
     popup.classList.add('closing');
     anchor.classList.remove('open');
     anchor.setAttribute('aria-expanded','false');
+    anchor.removeAttribute('aria-controls');
     document.removeEventListener('pointerdown',outside);
-    document.removeEventListener('keydown',keys);
-    setTimeout(()=>popup.remove(),140);
+    document.removeEventListener('keydown',keys,true);
+    window.removeEventListener('resize',place);
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches)popup.remove();
+    else setTimeout(()=>popup.remove(),140);
   };
-  const outside=e=>{if(!popup.contains(e.target)&&!anchor.contains(e.target))close();};
-  const keys=e=>{if(e.key==='Escape'){e.stopPropagation();close();}};
+  const outside=e=>{if(!popup.contains(e.target)&&!anchor.contains(e.target))close(false);};
+  const keys=e=>{
+    if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();return;}
+    if(!list.contains(document.activeElement))return;
+    const index=options.indexOf(document.activeElement);
+    let next;
+    switch(e.key){
+      case 'ArrowDown': next=Math.min(options.length-1,index+1);break;
+      case 'ArrowUp': next=Math.max(0,index-1);break;
+      case 'Home': next=0;break;
+      case 'End': next=options.length-1;break;
+      default: return;
+    }
+    e.preventDefault();
+    options[next].focus();
+  };
   popup.closePopup=close;
   const head=document.createElement('div');
   head.className='player-source-popup-head';
   head.innerHTML='<strong>Playlists</strong>';
-  head.append(actionButton('Cerrar','close',close,'icon-btn-sm'));
+  head.append(actionButton('Cerrar','close',()=>close(),'icon-btn-sm'));
   const list=document.createElement('div');
+  list.id='player-source-list';
   list.className='player-source-popup-list';
+  list.setAttribute('role','listbox');
+  list.setAttribute('aria-label','Playlists');
+  const options=[];
   for(const pl of playlists){
     const active=playbackSource?.id===pl.id;
     const item=document.createElement('button');
@@ -118,17 +143,29 @@ async function openPlayerSourcePicker(anchor){
     item.className='player-source-option'+(active?' active':'');
     item.setAttribute('role','option');
     item.setAttribute('aria-selected',String(active));
-    const thumb=pl.tracks?.[0]?.thumbnail||'icons/playlist.svg';
-    item.innerHTML=`<img src="${escapeHTML(thumb)}" alt=""><span class="player-source-option-info"><strong>${escapeHTML(pl.name)}</strong><small>${pl.tracks?.length||0} canciones</small></span>${active?'<span class="player-source-check">✓</span>':''}`;
+    const image=document.createElement('img');
+    setCollectionArtwork(image,pl);
+    const count = pl.tracks?.length || 0;
+    const countLabel = count === 1 ? 'canción' : 'canciones';
+    item.innerHTML=`<span class="player-source-option-info"><strong>${escapeHTML(pl.name)}</strong><small>${count} ${escapeHTML(window.translateText?.(countLabel) || countLabel)}</small></span>${active?'<span class="player-source-check">✓</span>':''}`;
+    item.prepend(image);
     item.onclick=async e=>{e.stopPropagation();close();await switchWebPlaylist(pl);};
     list.append(item);
+    options.push(item);
   }
   popup.append(head,list);
-  const rect=anchor.getBoundingClientRect();
-  popup.style.left=Math.max(12,Math.min(innerWidth-300,rect.left))+'px';
-  popup.style.top=Math.min(innerHeight-280,rect.bottom+8)+'px';
+  const place=()=>{
+    const rect=anchor.getBoundingClientRect();
+    const {offsetWidth:width,offsetHeight:height}=popup;
+    popup.style.left=Math.max(12,Math.min(innerWidth-width-12,rect.left))+'px';
+    popup.style.top=Math.max(12,Math.min(innerHeight-height-12,rect.bottom+8))+'px';
+  };
   document.body.append(popup);
-  setTimeout(()=>{document.addEventListener('pointerdown',outside);document.addEventListener('keydown',keys);},0);
+  place();
+  (list.querySelector('.active') || options[0]).focus();
+  document.addEventListener('pointerdown',outside);
+  document.addEventListener('keydown',keys,true);
+  window.addEventListener('resize',place);
 }
 function paintPlaybackSource(){
   const box=document.getElementById('player-source');if(!box)return;
@@ -279,6 +316,7 @@ function saveCollectionPosition() {
 }
 const nativeHomeView=loadHomeView;
 loadHomeView=function(){
+  disposeCollectionControls();
   disposeTrackList();
   if(state.activeView==='library'){saveCollectionPosition();resumeCollection=activePlaylist;}
   activePlaylist=null;
@@ -341,9 +379,30 @@ function formatPlaysBadgeHtml(plays) {
   const n = Number(plays) || 0;
   return `<span class="collection-plays" ${n > 0 ? '' : 'hidden'} title="${n} reproducciones"> · <span class="plays-icon" aria-hidden="true"></span><span class="row-plays-num">${n}</span></span>`;
 }
+function setCollectionArtwork(image, collection) {
+  const sources = new Set([collection.thumbnail, ...(collection.tracks || []).map(track => track?.thumbnail)]);
+  const candidates = [...sources].filter(url => typeof url === 'string' && url.trim());
+  const fallback = collection.favorite ? 'heart_filled' : collection.kind === 'folder' ? 'folder' : 'playlist';
+  let index = 0;
+  const next = () => {
+    const url = candidates[index++];
+    if (url) {
+      image.src = url;
+      return;
+    }
+    image.onerror = null;
+    image.classList.add('is-icon');
+    if (collection.favorite) image.classList.add('is-favorite');
+    image.src = `icons/${fallback}.svg`;
+  };
+  image.alt = '';
+  image.loading = 'lazy';
+  image.onerror = next;
+  next();
+}
 function collectionCard(collection) {
   const card=document.createElement('div');card.className='collection-card';card.tabIndex=0;card._collectionData=collection;
-  const image=document.createElement('img');image.src=collection.tracks?.[0]?.thumbnail||`icons/${collection.kind==='folder'?'folder':'playlist'}.svg`;image.alt='';image.loading='lazy';
+  const image=document.createElement('img');setCollectionArtwork(image,collection);
   const info=document.createElement('div');info.className='collection-card-info';
   const title=document.createElement('strong');title.textContent=collection.name;
   const count = collection.tracks?.length || 0;
@@ -387,7 +446,7 @@ function libraryShell(title,context='') {
   const main=document.getElementById('main-content');
   main.classList.toggle('viewing-collection',!!context);
   main.innerHTML=`<header class="library-heading"><div><small class="collection-context">${escapeHTML(context)}</small><h1 class="page-heading">${escapeHTML(title)}</h1></div><div class="library-actions"></div></header>
-    <div class="home-search-card"><img src="icons/search.svg" alt=""><input id="library-search-input" class="home-search-input" placeholder="Buscar en tu música"></div>
+    <div class="home-search-card"><img src="icons/search.svg" alt=""><input id="library-search-input" class="home-search-input" aria-label="Buscar en tu música" placeholder="Buscar en tu música"></div>
     <div class="search-filter-tabs"></div><div class="library-toolbar"></div><div class="tracks-list" id="library-content-list"></div>`;
   for(const [key,label] of [['songs','Canciones'],['playlists','Playlists'],['folders','Carpetas']])main.querySelector('.search-filter-tabs').append(actionButton(label,'',()=>loadLibraryView(key),libraryFilter===key?'filter-tab active':'filter-tab'));
   return main;
@@ -456,6 +515,7 @@ loadLibraryView = async function(filter='songs') {
     } else if(!items.length&&libraryFilter!=='songs'){const empty=document.createElement('p');empty.className='empty-state';empty.textContent='No hay elementos con estos filtros.';list.append(empty);}
   };
   main.querySelector('input').oninput=render;sort.onchange=render;installAccountSort(sort,render);render();
+  installCollectionControls(main);
 };
 function createAutoDownloadPill(collection) {
   const button = actionButton('Auto-descarga', 'download', async () => {
@@ -704,8 +764,8 @@ loadPlaylistView = async function(collection) {
   for(const [key,label] of [['default','Orden original'],['title','Título A–Z'],['artist','Artista A–Z'],['recent','Más recientes'],['plays','Más escuchadas'],['duration','Más cortas']])sort.add(new Option(label,key));
   sort.value=(localStorage.getItem('musicbox_library_sort')||'default:1').split(':')[0];
   sort.addEventListener('change',()=>{localStorage.setItem('musicbox_library_sort',sort.value+':1');accountPreference('librarySort',sort.value+':1');});
-  if(matchMedia('(max-width:680px), (pointer:coarse) and (max-height:600px)').matches)toolbar.append(sort);else main.querySelector('.search-filter-tabs').append(sort);
   if (!collection.kind && !collection.favorite) toolbar.append(createAutoDownloadPill(collection));
+  toolbar.append(sort);
   const suggestions = !collection.kind && !collection.favorite ? createPlaylistSuggestions(collection, () => {
     count.textContent = collection.tracks.length + ' canciones';
     render();
@@ -721,16 +781,27 @@ loadPlaylistView = async function(collection) {
     currentLibraryTracks=tracks;
     renderTrackList(list,tracks,track=>{
       const isPlaylist = !collection.kind && !collection.favorite;
-      const removeTrack = isPlaylist ? async () => {
-        const latest = (await storage.getAllPlaylists()).find(item => item.id === collection.id);
-        if (!latest) return;
-        latest.tracks = latest.tracks.filter(item => item.id !== track.id);
-        await storage.savePlaylist(latest);
-        collection.tracks = latest.tracks;
+      const removeTrack = !collection.kind ? async (moveResult = null) => {
+        if (collection.favorite) {
+          if (!moveResult) await storage.removeFavorite(track.id);
+          collection.tracks = await storage.getAllFavorites();
+        } else {
+          const latest = moveResult?.source || (await storage.getAllPlaylists()).find(item => item.id === collection.id);
+          if (!latest) return;
+          if (!moveResult) {
+            latest.tracks = latest.tracks.filter(item => item.id !== track.id);
+            await storage.savePlaylist(latest);
+          }
+          collection.tracks = latest.tracks;
+          collection.entryAddedAt = latest.entryAddedAt;
+        }
         count.textContent = collection.tracks.length + ' canciones';
         if (activePlaylist === collection) render();
       } : null;
-      if (removeTrack) removeTrack.playlistId = collection.id;
+      if (removeTrack) {
+        removeTrack.playlistId = collection.id;
+        removeTrack.favorite = Boolean(collection.favorite);
+      }
       const row=createTrackRow(track,false,removeTrack);const index=collection.tracks.indexOf(track);
       if(isPlaylist){
         row.draggable=!query;
@@ -746,36 +817,94 @@ loadPlaylistView = async function(collection) {
       return row;
     });
   };
-  main.querySelector('.home-search-input').oninput=render;artist.onchange=render;sort.onchange=render;installAccountSort(sort,render);installCollectionControls(main);main.scrollTop=collectionPositions.get(collection.id)||0;
+  main.querySelector('.home-search-input').oninput=render;artist.onchange=render;sort.onchange=render;installAccountSort(sort,render);
+  installCollectionControls(main, collectionPositions.get(collection.id));
 };
 
 
-function installCollectionControls(main) {
-  const controls=document.createElement('div'),inner=document.createElement('div');
-  controls.className='collection-controls';inner.className='collection-controls-inner';controls.append(inner);
-  const nodes=[...main.children].filter(node=>node.matches('.home-search-card,.search-filter-tabs,.library-toolbar,.playlist-suggestions'));
-  if(!nodes.length)return;nodes[0].before(controls);inner.append(...nodes);
-  let previous=main.scrollTop,travel=0,frame=0,suppressUntil=0,touchY=null;
-  const editing=()=>inner.contains(document.activeElement)&&document.activeElement.matches('input,textarea');
-  const setHidden=hidden=>{
-    if(controls.classList.contains('controls-hidden')===hidden)return;
-    suppressUntil=performance.now()+260;travel=0;controls.classList.toggle('controls-hidden',hidden);
-    controls.inert=hidden;
+function installCollectionControls(main, scrollTop = 0) {
+  const heading = main.querySelector('.library-heading');
+  const controls = document.createElement('div');
+  const inner = document.createElement('div');
+  controls.className = 'collection-controls';
+  inner.className = 'collection-controls-inner';
+  controls.append(inner);
+  const nodes = main.querySelectorAll(':scope > :is(.home-search-card, .search-filter-tabs, .library-toolbar)');
+  heading.after(controls);
+  inner.append(...nodes);
+  main.scrollTop = scrollTop;
+
+  let previous = main.scrollTop;
+  let travel = 0;
+  let frame = 0;
+  let intentSince = 0;
+  let height = 0;
+  let headingMargin = 0;
+  let sticky = true;
+  let hidden = false;
+  const isPinned = () => controls.contains(document.activeElement) || controls.querySelector('[aria-expanded="true"]');
+  const resetIntent = () => {
+    intentSince = 0;
+    travel = 0;
   };
-  const scroll=()=>{if(frame)return;frame=requestAnimationFrame(()=>{
-    frame=0;if(!controls.isConnected){disposeCollectionControls();return;}
-    const current=main.scrollTop,delta=current-previous;previous=current;
-    if(performance.now()<suppressUntil||editing())return;
-    if(current<16){setHidden(false);return;}
-    if(delta*travel<0)travel=0;travel+=delta;
-    if(travel>32)setHidden(true);else if(travel< -20)setHidden(false);
-  });};
-  const wheel=event=>{if(event.deltaY< -8&&!editing())setHidden(false);};
-  const touchStart=event=>{touchY=event.touches[0]?.clientY??null;};
-  const touchMove=event=>{const next=event.touches[0]?.clientY;if(touchY!==null&&next-touchY>14&&!editing())setHidden(false);touchY=next;};
-  main.addEventListener('scroll',scroll,{passive:true});main.addEventListener('wheel',wheel,{passive:true});
-  main.addEventListener('touchstart',touchStart,{passive:true});main.addEventListener('touchmove',touchMove,{passive:true});
-  disposeCollectionControls=()=>{cancelAnimationFrame(frame);main.removeEventListener('scroll',scroll);main.removeEventListener('wheel',wheel);main.removeEventListener('touchstart',touchStart);main.removeEventListener('touchmove',touchMove);};
+  const setHidden = (next) => {
+    hidden = next;
+    controls.classList.toggle('controls-hidden', hidden);
+    main.style.setProperty('--collection-controls-inset', sticky && !hidden ? `${height}px` : '0px');
+  };
+  const show = () => {
+    resetIntent();
+    setHidden(false);
+  };
+  const update = (now) => {
+    frame = 0;
+    if (!controls.isConnected) { disposeCollectionControls(); return; }
+    const current = Math.max(0, Math.min(main.scrollTop, main.scrollHeight - main.clientHeight));
+    const delta = current - previous;
+    previous = current;
+    // Only hide after the controls' original space has scrolled out of view.
+    const slotBottom = heading.getBoundingClientRect().bottom + headingMargin + height;
+    if (!sticky || slotBottom > main.getBoundingClientRect().top || isPinned()) {
+      show();
+      return;
+    }
+    if (delta * travel < 0) resetIntent();
+    travel += delta;
+    const next = travel > 0;
+    if (next === hidden || Math.abs(travel) < (next ? 36 : 24)) return;
+    // Brief reversals on a touchpad or during a swipe do not restart the transition.
+    if (!intentSince) intentSince = now;
+    if (now - intentSince < 64) { scroll(); return; }
+    resetIntent();
+    setHidden(next);
+  };
+  const scroll = () => {
+    if (!frame) frame = requestAnimationFrame(update);
+  };
+  const measure = () => {
+    if (!controls.isConnected) { disposeCollectionControls(); return; }
+    height = controls.offsetHeight;
+    headingMargin = parseFloat(getComputedStyle(heading).marginBottom);
+    sticky = height <= main.clientHeight / 2;
+    controls.classList.toggle('controls-in-flow', !sticky);
+    if (!sticky) show();
+    else setHidden(hidden);
+    scroll();
+  };
+  main.addEventListener('scroll', scroll, {passive:true});
+  controls.addEventListener('focusin', show);
+  const resize = new ResizeObserver(measure);
+  resize.observe(controls);
+  resize.observe(main);
+  disposeCollectionControls = () => {
+    resetIntent();
+    cancelAnimationFrame(frame);
+    resize.disconnect();
+    main.removeEventListener('scroll', scroll);
+    controls.removeEventListener('focusin', show);
+    main.style.removeProperty('--collection-controls-inset');
+    disposeCollectionControls = () => {};
+  };
 }
 
 let preparedNext=null, preparingNext=false, outgoingAudio=null, outgoingMix=null, outgoingBlobUrl=null, webFadeStarting=false, fadeFrame=0;
@@ -1230,19 +1359,12 @@ async function renderSidebarPlaylists() {
       const subText = typeof trText === 'function' ? trText(countText) : countText;
       btn.title = plays > 0 ? `${displayName} · ${subText} · ${plays} ${typeof trText === 'function' ? trText('reproducciones') : 'reproducciones'}` : `${displayName} · ${subText}`;
 
-      const thumbSrc = pl.tracks?.[0]?.thumbnail || '';
       const coverWrap = document.createElement('span');
-      coverWrap.className = 'sidebar-playlist-cover-wrap' + (pl.favorite && !thumbSrc ? ' is-favorite' : '');
+      coverWrap.className = 'sidebar-playlist-cover-wrap';
       const img = document.createElement('img');
-      img.className = 'sidebar-playlist-cover' + (!thumbSrc ? ' is-icon' : '');
-      img.src = thumbSrc || (pl.favorite ? 'icons/heart_filled.svg' : 'icons/playlist.svg');
-      img.alt = '';
-      img.loading = 'lazy';
-      img.onerror = () => {
-        img.src = pl.favorite ? 'icons/heart_filled.svg' : 'icons/playlist.svg';
-        img.classList.add('is-icon');
-      };
+      img.className = 'sidebar-playlist-cover';
       coverWrap.appendChild(img);
+      setCollectionArtwork(img, pl);
 
       const meta = document.createElement('span');
       meta.className = 'sidebar-playlist-meta';

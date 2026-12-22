@@ -13,10 +13,13 @@ import time
 from click_stats import normalize_title
 
 SEED_COUNT = 4
-PER_SEED = 15
+PER_SEED = 30
 MAX_SONGS = 20
 MAX_ARTISTS = 8
 MAX_SECONDS = 600
+MIX_SIZE = 30
+WEEKLY_SIZE = 24
+QUICK_MIXES = 4
 CACHE_SECONDS = 6 * 3600
 CACHE_ENTRIES = 3
 PLAYLIST_SEEDS = 4
@@ -26,6 +29,11 @@ PLAYLIST_CACHE_ENTRIES = 12
 CACHE_VERSION = "v2:"  # súbela cuando cambie el formato del resultado guardado
 GENERIC_QUERY = "éxitos música"
 _TOPIC = re.compile(r"\s*-\s*topic$", re.IGNORECASE)
+
+
+def mix_week(now):
+    """Semana con renovación los lunes a las 00:00 UTC."""
+    return int((now + 3 * 86400) // (7 * 86400))
 
 
 def artist_name(entry: dict) -> str:
@@ -171,7 +179,7 @@ class Recommender:
         cached = self._cache.get(signature)
         if cached and not fresh and self._clock() - cached[0] < self._ttl:
             return dict(cached[1])
-        results, exclude, exclude_titles = [], set(known_ids), list(known_titles)
+        results, mixes, exclude, exclude_titles = [], [], set(known_ids), list(known_titles)
         if mode == "seeds":
             top = seeds[0][2] or 1.0
             for key, _title, score in seeds:
@@ -181,6 +189,13 @@ class Recommender:
                 entries = self._safe(self._related, video_id)
                 if entries:
                     results.append((score / top, entries))
+                    seed_entry = next((entry for entry in entries if str(entry.get("id")) == video_id), None)
+                    names = split_artists(artist_name(seed_entry or {}))
+                    artist = names[0] if names else ""
+                    label = (artist or _title).casefold()
+                    tracks = combine([(1, entries)], (), (), MIX_SIZE)["songs"]
+                    if len(tracks) >= 3 and len(mixes) < QUICK_MIXES and label not in {mix["label"] for mix in mixes}:
+                        mixes.append({"key": video_id, "seed": _title, "artist": artist, "label": label, "tracks": tracks})
         else:
             queries = list(recent_queries)[:2] if mode == "queries" else [GENERIC_QUERY]
             for query in queries:
@@ -193,6 +208,9 @@ class Recommender:
             return {"songs": [], "artists": [], "mode": "offline"}
         outcome = combine(results, exclude, exclude_titles)
         outcome["mode"] = mode
+        outcome["mixes"] = mixes
+        if mode == "seeds":
+            outcome["weekly_pool"] = combine(results, exclude, exclude_titles, MIX_SIZE * 3)["songs"]
         self._cache[signature] = (self._clock(), outcome)
         for stale in sorted(self._cache, key=lambda name: self._cache[name][0])[:-CACHE_ENTRIES]:
             del self._cache[stale]

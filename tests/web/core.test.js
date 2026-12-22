@@ -83,6 +83,25 @@ test('intentional removal deletes only known entries', () => {
 test('remote deletion survives an unchanged stale copy', () => {
   assert.deepEqual(merge({Mix:['a']},{Mix:['a']},{}), {});
 });
+test('moving a linked song removes the old alias and its date while preserving concurrent additions', () => {
+  const id='verify00001', key='youtube:'+id, alias='C:/Music/Tema [verify00001].mp3', concurrent='youtube:verify00002';
+  const base={playlists:{Origen:[alias],Destino:[]},entryAddedAt:{Origen:{[alias]:10}}};
+  const local={playlists:{Origen:[alias,concurrent],Destino:[]},entryAddedAt:{Origen:{[alias]:10,[concurrent]:30}}};
+  const remote={playlists:{Origen:[],Destino:[key]},onlineTracks:{[id]:{title:'Tema'}},entryAddedAt:{Origen:{},Destino:{[key]:20}}};
+  const result=merge(base,local,remote);
+  assert.deepEqual(result.playlists,{Origen:[concurrent],Destino:[key]});
+  assert.deepEqual(result.entryAddedAt,{Origen:{[concurrent]:30},Destino:{[key]:20}});
+});
+test('duplicate legacy memberships keep the original date', () => {
+  const id = 'track000001', key = 'youtube:' + id;
+  const before = {
+    playlists: { Mix: [id, key] }, onlineTracks: { [id]: { title: 'Tema' } },
+    entryAddedAt: { Mix: { [id]: 10, [key]: 40 } }
+  };
+  const result = merge(before, before, before);
+  assert.deepEqual(result.playlists, { Mix: [key] });
+  assert.deepEqual(result.entryAddedAt, { Mix: { [key]: 10 } });
+});
 test('HTML values cannot inject tags or attribute boundaries', () => {
   assert.equal(escape('<img src=x onerror="alert(1)">'), '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
 });
@@ -98,4 +117,28 @@ test('shared play counters take the maximum per device without double counting',
   assert.deepEqual(merged.devices,{web:{'yt:a':2},windows:{'yt:a':3},android:{'yt:a':4}});
   assert.equal(merged.listening.web['yt:a'].ms,1000);
   assert.deepEqual(mergeStats(merged,merged),merged);
+});
+
+test('weekly discovery skips owned songs by id alias and normalized title', () => {
+  const {discoveryTracks} = require('../../apps/web/frontend/core.js');
+  const song = (id, title, extra = {}) => ({id, title, artist: 'A', duration: 200, ...extra});
+  const owned = [song('youtube:aaaaaaaaaa1', 'Owned'), song('local:x.mp3', 'Anti-Hero')];
+  const result = discoveryTracks([
+    song('aaaaaaaaaa1', 'Owned'),
+    song('bbbbbbbbbb2', 'Anti Hero (Official Video)'),
+    song('cccccccccc3', 'Long', {duration: 900}),
+    song('dddddddddd4', 'Clip', {kind: 'video'}),
+    song('eeeeeeeeee5', 'Fresh'),
+    song('eeeeeeeeee5', 'Fresh'),
+    song('ffffffffff6', 'Another')
+  ], owned, 5);
+  assert.deepEqual(result.map(track => track.id), ['eeeeeeeeee5', 'ffffffffff6']);
+});
+
+test('weekly mix rotates on Monday UTC', () => {
+  const {mixWeek} = require('../../apps/web/frontend/core.js');
+  const sunday = Date.UTC(2026, 11, 20, 23, 59);
+  const monday = Date.UTC(2026, 11, 21, 0, 0);
+  assert.equal(mixWeek(monday), mixWeek(sunday) + 1);
+  assert.equal(mixWeek(monday), mixWeek(Date.UTC(2026, 11, 27, 23, 0)));
 });

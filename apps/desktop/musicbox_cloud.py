@@ -320,12 +320,15 @@ class FirebaseDesktopClient:
         """Lectura y escritura condicional para no pisar un cambio simultáneo de otro dispositivo."""
         if not self.id_token or not self.user:
             raise RuntimeError("No hay una sesión activa.")
+        document_url = self._document_url()
         refreshed = False
         attempt = 0
         while attempt < retries:
             token = self.id_token
+            if not token or not self.user or self._document_url() != document_url:
+                raise RuntimeError("La sesión cambió durante la sincronización")
             try:
-                request = Request(self._document_url(), headers={"Authorization": "Bearer " + token})
+                request = Request(document_url, headers={"Authorization": "Bearer " + token})
                 try:
                     with urlopen(request, timeout=20) as response:
                         document = json.loads(response.read().decode("utf-8"))
@@ -340,9 +343,9 @@ class FirebaseDesktopClient:
                     remote, version = {}, {"currentDocument.exists": "false"}
                 state = transform(remote)
                 query = urlencode({"updateMask.fieldPaths": "payload", **version})
-                _post_json(self._document_url() + "?" + query,
+                _post_json(document_url + "?" + query,
                            {"fields": {"payload": {"stringValue": json.dumps(state, ensure_ascii=False, separators=(",", ":"))}}},
-                           {"Authorization": "Bearer " + self.id_token}, method="PATCH")
+                           {"Authorization": "Bearer " + token}, method="PATCH")
                 return state
             except StateConflict:
                 attempt += 1

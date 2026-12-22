@@ -19,6 +19,18 @@ class PlaylistMergeTests(unittest.TestCase):
         self.assertEqual(entry_dates({"mix": ["b", "a", "c"]}, dates, old, 1000),
                          {"mix": {"b": 2, "a": 1, "c": 1000}})
 
+    def test_duplicate_legacy_memberships_keep_the_original_date(self):
+        video_id = "track000001"
+        key = "youtube:" + video_id
+        before = {
+            "playlists": {"mix": [video_id, key]},
+            "onlineTracks": {video_id: {"title": "Tema"}},
+            "entryAddedAt": {"mix": {video_id: 10, key: 40}},
+        }
+        result = merge_playlists(before, before, before, path_ids={})
+        self.assertEqual(result["playlists"], {"mix": [key]})
+        self.assertEqual(result["entryAddedAt"], {"mix": {key: 10}})
+
     def test_history_merges_devices_and_clear_marks_stop_old_queries_returning(self):
         left = {"queries": {"old": 10, "new": 50}, "played": {"a": {"at": 30, "id": "a"}}}
         right = {"queries": {"other": 40}, "queriesClearedAt": 20, "played": {"b": {"at": 60, "id": "b"}}}

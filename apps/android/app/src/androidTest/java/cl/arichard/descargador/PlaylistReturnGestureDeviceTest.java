@@ -47,8 +47,15 @@ public class PlaylistReturnGestureDeviceTest {
         while (!condition.get() && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(50);
         assertTrue("Expected navigation state", condition.get());
     }
-    private android.media.MediaPlayer outgoing(PlayerManager player) {
-        try { Field f = PlayerManager.class.getDeclaredField("fadingPlayer"); f.setAccessible(true); return (android.media.MediaPlayer) f.get(player); }
+    // El motor de reproducción es una interfaz interna (ExoPlayer o MediaPlayer): se consulta por reflexión.
+    private Object outgoing(PlayerManager player) {
+        try { Field f = PlayerManager.class.getDeclaredField("fadingPlayer"); f.setAccessible(true); return f.get(player); }
+        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+    }
+    private boolean outgoingPlaying(PlayerManager player) {
+        Object engine = outgoing(player);
+        if (engine == null) return false;
+        try { Method m = engine.getClass().getMethod("isPlaying"); m.setAccessible(true); return (Boolean) m.invoke(engine); }
         catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
     @Test public void preparedLocalTracksOverlapAndPauseReleasesBothPlayers() throws Exception {
@@ -71,7 +78,7 @@ public class PlaylistReturnGestureDeviceTest {
         try {
             await(() -> main(player::isPlaying));
             await(() -> main(() -> player.getCurrentSong().getPath().equals(second.getPath())
-                    && outgoing(player) != null && outgoing(player).isPlaying() && player.isPlaying()));
+                    && outgoingPlaying(player) && player.isPlaying()));
             main(() -> { player.pause(); return true; });
             assertTrue(main(() -> outgoing(player) == null && !player.isPlaying()));
         } finally {

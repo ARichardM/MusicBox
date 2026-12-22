@@ -53,7 +53,13 @@ const server = http.createServer(async (req, res) => {
       return route.fulfill({ json: url.pathname.startsWith('/api/lyrics/') ? { lines: [], synced: false } : url.pathname.startsWith('/api/artwork') ? { url: '' } : [] });
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/?verification=1`);
-    await page.waitForFunction(() => typeof storage !== 'undefined' && storage.db && typeof MixEnv !== 'undefined' && window.mixBar);
+    await page.waitForFunction(() => typeof storage !== 'undefined' && storage.db && typeof MixEnv !== 'undefined');
+    // Desde 2.4.11 el crossfade y la barra de relieve están deshabilitados en la web (mixbar.js no crea la barra).
+    // Mientras sigan así esta prueba se omite; si se reactivan vuelve a ejecutarse completa.
+    if (!await page.evaluate(() => Boolean(window.mixBar))) {
+      console.log('SKIP: crossfade y barra de relieve deshabilitados en la web');
+      return;
+    }
     await page.evaluate(async ({ songs, a, b }) => {
       state.isMuted = true; state.autoplayEnabled = false;
       const blob = (base64) => new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'audio/wav' });

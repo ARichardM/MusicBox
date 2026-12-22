@@ -19,6 +19,7 @@ import animated_artwork
 from crossfade import Crossfade
 import waveform
 import hashlib
+import math
 import random
 import re
 import unicodedata
@@ -45,7 +46,7 @@ from musicbox_cloud import FirebaseDesktopClient
 import connect_controller
 from click_stats import ClickStats, song_key
 import ytmusic
-from recommendations import PER_SEED, Recommender, pick_autoplay, playlist_seeds
+from recommendations import PER_SEED, WEEKLY_SIZE, Recommender, mix_week, normalize_title, pick_autoplay, playlist_seeds
 import track_identity as identity
 import playlist_sync
 import stream_prefetch
@@ -190,9 +191,9 @@ class MusicBoxBridge(QObject):
     _autoplayReady = Signal(str, list, int)
     autoplayChanged = Signal()
     _authResult = Signal(object, str)
-    _linkResult = Signal(object, str)
+    _linkResult = Signal(object, int)
     _remotePlaylists = Signal(object)
-    _cloudSaveFailed = Signal(str)
+    _cloudSaveFailed = Signal(object)
     _libraryScanReady = Signal(object)
     _devicesPolled = Signal(object, bool)
     _deviceRevoked = Signal(str, bool)
@@ -479,9 +480,11 @@ class MusicBoxBridge(QObject):
         self._libraryScanReady.connect(self._apply_library_scan)
         self._sync_base = {}
         self._sync_base_section = {}
-        self._cloud_confirmed_base = {}
         self._cloud_dirty = False
         self._cloud_sync_generation = 0
+        self._cloud_session = 0
+        self._cloud_save_request = None
+        self._cloud_read_request = 0
         self._cloud_sync_lock = threading.Lock()
         self._cloud_retry_timer = QTimer(self)
         self._cloud_retry_timer.setSingleShot(True)
@@ -706,7 +709,7 @@ class MusicBoxBridge(QObject):
         """Marca descargadas y favoritas, igual que los resultados de búsqueda."""
         for item in tracks:
             video_id = item.get("id", "")
-            self._mark_local(item, video_id, item.get("title", ""))
+            self._mark_local(item, video_id)
             item["favorite"] = bool(f"youtube:{video_id}" in self._favorites or item.get("url", "") in self._favorites)
         return tracks
 
@@ -1014,6 +1017,65 @@ class MusicBoxBridge(QObject):
     def forYouLoading(self):
         return self._for_you_loading
 
+    def _weekly_mix_key(self):
+        return "weeklyMix/" + (self._user.get("uid") or "guest")
+
+    def _weekly_mix_snapshot(self):
+        try:
+            return json.loads(self._settings.value(self._weekly_mix_key(), "{}", str) or "{}")
+        except (ValueError, TypeError):
+            return {}
+
+    def _weekly_mix_tracks(self, tracks):
+        owned_ids = set(self._path_ids.values()) | self._playlist_video_ids()
+        owned_ids.update(self._playlist_video_id(key) for key in self._favorites)
+        saved = [row for keys in self._playlists.values() for key in keys
+                 if (row := self._online_tracks.get(identity.entry_for(self._playlist_video_id(key))))]
+        excluded = {normalize_title(row.get("title", "")) for row in [*self._library_all, *saved]}
+        return [row for row in tracks if row.get("id") not in owned_ids
+                and normalize_title(row.get("title", "")) not in excluded]
+
+    @Property("QVariantList", notify=discoveryChanged)
+    def homeMixes(self):
+        snapshot = self._weekly_mix_snapshot()
+        weekly = self._weekly_mix_tracks(snapshot.get("tracks", [])) if snapshot.get("week") == mix_week(time.time()) else []
+        mixes = [{"key": "weekly", "title": i18n.tr("Tu mix semanal"),
+                  "description": i18n.tr("Descubrimientos nuevos cada lunes"), "tracks": weekly}]
+        if self._for_you.get("owner") == self._weekly_mix_key():
+            mixes.extend(dict(mix, title=i18n.tr("Mix de %1").replace("%1", mix.get("artist") or mix["seed"]),
+                              description=i18n.tr("%1 y artistas similares").replace("%1", mix["artist"])
+                              if mix.get("artist") else i18n.tr("Canciones parecidas"),
+                              tracks=self._decorate_tracks([dict(row) for row in mix["tracks"]]))
+                         for mix in self._for_you.get("mixes", []))
+        favorites = self._resolve_playlist_keys(list(dict.fromkeys([*self._playlists.get("Favoritos", []), *sorted(self._favorites)])))
+        candidates = {self._id_of(row) or row.get("path"): row
+                      for row in [*self.recentPlayed, *self._online_tracks.values(), *self._library_all]}
+        played = [(self._clicks(self._row_keys(row)), row) for row in candidates.values()]
+        top = [row for count, row in sorted(played, key=lambda item: -item[0]) if count > 0][:30]
+        mixes.extend([{"key": "most-played", "title": i18n.tr("Tus más escuchadas"),
+                       "description": i18n.tr("Lo que más reproduces"), "tracks": top},
+                      {"key": "favorites", "title": i18n.tr("Favoritos"),
+                       "description": i18n.tr("Las canciones que marcaste"), "tracks": favorites}])
+        return [mix for mix in mixes if mix["tracks"]]
+
+    @Slot(str)
+    def playHomeMix(self, key):
+        tracks = next((mix["tracks"] for mix in self.homeMixes if mix["key"] == key), [])
+        queue = [row for row in tracks if row.get("path") or row.get("url")]
+        if not queue:
+            return
+        if self._connect and self._connect.is_controlling_remote():
+            remote = [self._connect_track_dict(row) for row in queue]
+            if self._connect.play_track_on_remote(remote[0], remote, 0, "search", ""):
+                return
+        if self._connect:
+            self._connect.claim_local_playback()
+        self._playback_failures = set()
+        self._playback_origin = ("", "")
+        self._queue_artist = ""
+        self._queue, self._queue_index = queue, 0
+        self._start_queue_track(queue[0])
+
     @Property(bool, notify=homeLoadingChanged)
     def homeLoading(self):
         return self._home_loading
@@ -1285,10 +1347,12 @@ class MusicBoxBridge(QObject):
         known_ids = set(self._path_ids.values()) | self._playlist_video_ids()
         known_titles = [row.get("title", "") for row in self._library_all]
         queries = list(self._recent_queries)
+        owner = self._weekly_mix_key()
 
         def worker():
             try:
                 outcome = dict(self._recommender.compute(self._clicks_stats, known_ids, known_titles, queries, fresh=True))
+                outcome["owner"] = owner
                 outcome["artists"] = [self._resolve_artist(name) for name in outcome.get("artists", [])]
             except Exception:
                 outcome = {"songs": [], "artists": [], "mode": "offline"}
@@ -1322,10 +1386,21 @@ class MusicBoxBridge(QObject):
             video_id = item.get("id", "")
             if video_id in owned:
                 continue  # ya está en una playlist: no se recomienda
-            self._mark_local(item, video_id, item.get("title", ""))
+            self._mark_local(item, video_id)
             item["favorite"] = bool(f"youtube:{video_id}" in self._favorites or item.get("url", "") in self._favorites)
             songs.append(item)
-        self._for_you = {"songs": songs, "artists": list(outcome.get("artists", [])), "mode": outcome.get("mode", "")}
+        self._for_you = {"songs": songs, "artists": list(outcome.get("artists", [])), "mode": outcome.get("mode", ""),
+                         "owner": outcome.get("owner"), "mixes": outcome.get("mixes", [])}
+        week = mix_week(time.time())
+        if outcome.get("owner") == self._weekly_mix_key() and self._weekly_mix_snapshot().get("week") != week:
+            history = {normalize_title(row.get("title", "")) for row in self.recentPlayed}
+            pool = [row for row in self._weekly_mix_tracks(outcome.get("weekly_pool", []))
+                    if normalize_title(row.get("title", "")) not in history]
+            if pool:
+                start = week * 13 % len(pool)
+                tracks = (pool[start:] + pool[:start])[:WEEKLY_SIZE]
+                self._settings.setValue(self._weekly_mix_key(), json.dumps({"week": week, "tracks": tracks}, ensure_ascii=False))
+        self.discoveryChanged.emit()
         # Un resultado casi vacío suele ser una respuesta incompleta de la red (p. ej. justo tras iniciar sesión): se reintenta solo.
         if len(songs) < 6 and outcome.get("mode") != "offline" and self._for_you_retries < 2:
             self._for_you_retries += 1
@@ -1394,7 +1469,7 @@ class MusicBoxBridge(QObject):
         for item in outcome.get("songs", []):
             item = dict(item)
             video_id = item.get("id", "")
-            self._mark_local(item, video_id, item.get("title", ""))
+            self._mark_local(item, video_id)
             item["favorite"] = self._is_fav(item)
             item["web"] = True
             songs.append(item)
@@ -1653,7 +1728,8 @@ class MusicBoxBridge(QObject):
         return visible
 
     def _playlist_video_id(self, key):
-        return identity.portable_id(key, self._online_tracks) or self._path_ids.get(key, "")
+        return (identity.portable_id(key, self._online_tracks) or self._path_ids.get(key, "")
+                or identity.id_from_path(key))
 
     def _membership_dates(self, name, include_file_links=True):
         dates = getattr(self, "_entry_added_at", {}).get(name, {})
@@ -2783,48 +2859,39 @@ class MusicBoxBridge(QObject):
             self._schedule_cloud_save()
         self._library_all = [dict(row, favorite=self._is_fav(row)) for row in rows]
 
-    def _local_row_for(self, video_id, title=""):
+    def _local_row_for(self, video_id):
         """Archivo local de la biblioteca que corresponde a una canción de YouTube, o None."""
-        if video_id:
-            for path, linked in self._path_ids.items():
-                if linked == video_id:
-                    row = next((r for r in self._library_all if r.get("path") == path), None)
-                    return row or {"path": path}
-        norm_title = "".join(c for c in title.lower() if c.isalnum())
-        for row in self._library_all:
+        if not video_id:
+            return None
+        linked_ids = getattr(self, "_linked_ids", {})
+        path_ids = getattr(self, "_path_ids", {})
+        for row in getattr(self, "_library_all", ()):
             path = row.get("path", "")
-            if video_id and video_id in path: return row
-            row_title = "".join(c for c in row.get("title", "").lower() if c.isalnum())
-            if len(norm_title) > 3 and row_title and (norm_title in row_title or row_title in norm_title): return row
+            linked = linked_ids.get(path) or path_ids.get(path) or identity.id_from_path(path)
+            if linked == video_id and path and Path(path).is_file():
+                return row
+        for path, linked in linked_ids.items():
+            if linked == video_id and Path(path).is_file():
+                return {"path": path, "fromFolder": True}
         return None
 
-    def _is_video_downloaded(self, video_id, title=""):
-        return self._local_row_for(video_id, title) is not None
-
-    def _mark_local(self, item, video_id, title=""):
+    def _mark_local(self, item, video_id):
         """Marca de origen de una canción online: descargada por MusicBox o enlazada desde una carpeta."""
-        row = self._local_row_for(video_id, title)
+        row = self._local_row_for(video_id)
         item["downloaded"] = row is not None
         item["fromFolder"] = bool(row and row.get("fromFolder"))
+
     def _missing_tracks(self, playlist_names):
         """Canciones de YouTube de las playlists dadas que aún no están descargadas ni en descarga."""
         missing, seen = [], set()
-        local_ids = set(self._path_ids.values())
-        local_rows = [(row.get("path", ""),
-                       "".join(c for c in row.get("title", "").lower() if c.isalnum()))
-                      for row in self._library_all]
         for name in playlist_names:
             for entry in self._playlists.get(name, []):
-                vid = identity.bare_id(entry)
-                meta = self._online_tracks.get(entry)
+                vid = self._playlist_video_id(entry)
+                meta = self._online_tracks.get(identity.entry_for(vid))
                 if not vid or not meta or vid in seen:
                     continue
                 seen.add(vid)
-                if vid in self._downloading_ids or vid in local_ids:
-                    continue
-                title = "".join(c for c in meta.get("title", "").lower() if c.isalnum())
-                if any(vid in path or len(title) > 3 and local and (title in local or local in title)
-                       for path, local in local_rows):
+                if vid in self._downloading_ids or self._local_row_for(vid):
                     continue
                 missing.append(meta)
         return missing
@@ -2841,7 +2908,7 @@ class MusicBoxBridge(QObject):
         self._auto_attempted.update(ids)
         self._auto_ready.difference_update(ids)
         for name in self._auto_download_playlists:
-            matches = ids & {identity.bare_id(entry) for entry in self._playlists.get(name, [])}
+            matches = ids & {self._playlist_video_id(entry) for entry in self._playlists.get(name, [])}
             if matches:
                 previous = self._auto_batches.get(name, set())
                 self._auto_batches[name] = (previous if previous & self._downloading_ids else set()) | matches
@@ -2985,15 +3052,65 @@ class MusicBoxBridge(QObject):
 
     @Slot(str, str, "QVariantMap", result=bool)
     def moveTrackToPlaylist(self, source, destination, track):
+        if source == destination or source not in self._playlists or destination not in self._playlists:
+            return False
         item = dict(track or {})
-        key = item.get("playlistKey") or self._canonical_key(item)
-        if (source == destination or destination not in self._playlists
-                or key not in self._playlists.get(source, [])):
+        entry = item.get("playlistKey") or self._canonical_key(item)
+        if not entry:
             return False
-        self.addTrackToPlaylist(destination, item)
-        if self._canonical_key(item) not in self._playlists[destination]:
+        video_id = self._playlist_video_id(entry) or self._id_of(item)
+        key = identity.entry_for(video_id) or entry
+        def matches(candidate):
+            return candidate == entry or (identity.entry_for(self._playlist_video_id(candidate)) or candidate) == key
+
+        remaining = [candidate for candidate in self._playlists[source] if not matches(candidate)]
+        if remaining == self._playlists[source]:
             return False
-        self.removeTrackFromPlaylist(source, key)
+        previous = (self._playlists, self._favorites, self._online_tracks,
+                    dict(self._online_favorites_meta), self._entry_added_at)
+        backups = self._settings.value("playlistBackups")
+        target = self._playlists[destination]
+        added = not any(matches(candidate) for candidate in target)
+        self._playlists = {
+            **self._playlists, source: remaining, destination: [*target, key] if added else target,
+        }
+        self._favorites = set(self._playlists.get("Favoritos", []))
+        self._online_tracks = dict(self._online_tracks)
+        if video_id:
+            self._remember_online(dict(item, id=video_id))
+        favorites_changed = "Favoritos" in (source, destination)
+        if source == "Favoritos":
+            for candidate in previous[0][source]:
+                if matches(candidate):
+                    self._online_favorites_meta.pop(candidate, None)
+        self._save_playlists()
+        if favorites_changed:
+            self._settings.setValue("favorites", list(self._favorites))
+            self._settings.setValue("onlineFavoritesMeta", json.dumps(self._online_favorites_meta))
+        self._settings.sync()
+        if self._settings.status() != QSettings.Status.NoError:
+            (self._playlists, self._favorites, self._online_tracks,
+             self._online_favorites_meta, self._entry_added_at) = previous
+            self._save_playlists()
+            if backups is None:
+                self._settings.remove("playlistBackups")
+            else:
+                self._settings.setValue("playlistBackups", backups)
+            if favorites_changed:
+                self._settings.setValue("favorites", list(self._favorites))
+                self._settings.setValue("onlineFavoritesMeta", json.dumps(self._online_favorites_meta))
+            self._settings.sync()
+            return False
+
+        self.playlistsChanged.emit()
+        if favorites_changed or self._library_playlist in (source, destination):
+            self._apply_library_view()
+        if favorites_changed:
+            self.playerChanged.emit()
+        self._schedule_cloud_save()
+        if added and destination in self._auto_download_playlists:
+            self._reconcile_auto_downloads()
+        self._show_notice(i18n.tr("Movida a «{name}»", name=destination), kind="info")
         return True
 
     @Slot("QVariantMap", result="QVariantList")
@@ -3407,10 +3524,12 @@ class MusicBoxBridge(QObject):
 
     @Slot()
     def signInGoogle(self):
-        if self._auth_busy:
+        if self._auth_busy or self.authenticated:
             return
         self._auth_busy = True
         self._auth_error = ""
+        if self._link_state:
+            self.cancelLinkLogin()
         self.authChanged.emit()
         def worker():
             try:
@@ -3445,30 +3564,32 @@ class MusicBoxBridge(QObject):
     @Property(bool, constant=True)
     def cloudConfigured(self): return bool(getattr(self._cloud, "configured", False))
 
-    def _auto_refresh_link(self):
-        if self.authenticated or not self._cloud.configured:
-            return
-        if self._link_auto_retries >= 3:
-            return
-        self._link_auto_retries += 1
+    def _expire_link(self):
         self._link_countdown.stop()
         self._link_expires_at = 0.0
+        self._link_remaining = 0
         if self._link_stop is not None:
             self._link_stop.set()
         self._link_busy = False
-        QTimer.singleShot(150, self.startLinkLogin)
+        elapsed = time.monotonic() - self._link_started_at
+        if (not self.authenticated and not self._auth_busy and self.cloudConfigured
+                and elapsed >= 5 and self._link_auto_retries < 3):
+            self._link_auto_retries += 1
+            self._start_link_attempt()
+        else:
+            self._link_generation += 1
+            self._set_link(state="expired", error=i18n.tr("El código caducó. Genera uno nuevo."))
 
     def _tick_link_countdown(self):
         if self._link_state != "waiting" or self._link_expires_at <= 0:
             self._link_countdown.stop()
             return
-        remaining = max(0, int(round(self._link_expires_at - time.monotonic())))
+        remaining = max(0, math.ceil(self._link_expires_at - time.monotonic()))
         if remaining != self._link_remaining:
             self._link_remaining = remaining
             self.linkChanged.emit()
         if remaining <= 0:
-            self._link_countdown.stop()
-            self._auto_refresh_link()
+            self._expire_link()
 
     def _set_link(self, **values):
         for key, value in values.items():
@@ -3477,37 +3598,47 @@ class MusicBoxBridge(QObject):
 
     @Slot()
     def startLinkLogin(self):
-        if self._link_busy:
+        if self._link_busy or self._auth_busy or self.authenticated:
             return
+        self._link_auto_retries = 0
+        self._start_link_attempt()
+
+    def _start_link_attempt(self):
         self._link_busy = True
         self._link_generation += 1
         generation = self._link_generation
-        self._link_stop = threading.Event()
+        stop = self._link_stop = threading.Event()
+        self._link_token = ""
         self._link_countdown.stop()
         self._link_expires_at = 0.0
         self._link_remaining = 0
-        self._auth_error = ""
-        self.authChanged.emit()
         self._set_link(state="starting", qr="", code="", url="", error="")
 
         def worker():
             try:
                 info = musicbox_link.start()
+                code, token = info.get("code"), info.get("poll_token")
+                if not code or not token:
+                    raise ValueError(i18n.tr("No se pudo iniciar sesión con el teléfono."))
+                if stop.is_set():
+                    musicbox_link.cancel(code, token)
+                    return
+                ttl = int(info.get("expires_in", 120))
+                self._linkResult.emit({"state": "waiting", "info": info,
+                                       "started_at": time.monotonic(), "ttl": ttl}, generation)
+                result = musicbox_link.wait(code, token, stop=stop, timeout=max(0, ttl))
             except Exception as exc:
                 message = str(exc).splitlines()[-1] if str(exc) else ""
-                self._linkResult.emit({"state": "error", "message": message}, "")
-                return
-            if generation != self._link_generation:
-                return
-            self._link_token = info.get("poll_token", "")
-            self._linkResult.emit({"state": "waiting", "info": info}, "")
-            result = musicbox_link.wait(info.get("code", ""), self._link_token, stop=self._link_stop)
-            self._linkResult.emit(result, "")
+                result = {"state": "error", "message": message}
+            if not stop.is_set():
+                self._linkResult.emit(result, generation)
 
         threading.Thread(target=worker, daemon=True, name="musicbox-link").start()
 
     @Slot()
     def cancelLinkLogin(self):
+        if self._link_state == "approved":
+            return
         self._link_generation += 1
         self._link_countdown.stop()
         self._link_expires_at = 0.0
@@ -3515,30 +3646,38 @@ class MusicBoxBridge(QObject):
         if self._link_stop is not None:
             self._link_stop.set()
         code, token = self._link_code, self._link_token
+        self._link_token = ""
         self._link_busy = False
         self._set_link(state="", qr="", code="", url="", error="")
         if code and token:
             threading.Thread(target=musicbox_link.cancel, args=(code, token), daemon=True).start()
 
-    @Slot(object, str)
-    def _apply_link_result(self, result, error):
+    @Slot(object, int)
+    def _apply_link_result(self, result, generation):
+        if generation != self._link_generation:
+            return
         state = (result or {}).get("state", "")
         if state == "waiting":
             info = result.get("info") or {}
             svg = str(info.get("qr_svg") or "")
             qr_src = ("data:image/svg+xml;utf8," + quote(svg)) if svg else info.get("qr", "")
-            ttl = max(15, int(info.get("expires_in") or 120))
-            self._link_started_at = time.monotonic()
-            self._link_auto_retries = 0
-            self._link_expires_at = self._link_started_at + ttl
-            self._link_remaining = ttl
+            self._link_token = info.get("poll_token", "")
+            self._link_started_at = result["started_at"]
+            self._link_expires_at = self._link_started_at + result["ttl"]
+            self._link_remaining = max(0, math.ceil(self._link_expires_at - time.monotonic()))
+            if not self._link_remaining:
+                self._expire_link()
+                return
             self._link_countdown.start()
             self._set_link(state="waiting", qr=qr_src, code=info.get("code", ""),
                            url=info.get("link", ""), error="")
             return
         if state == "approved":
             self._link_countdown.stop()
-            self._finish_link_login((result or {}).get("session") or {})
+            self._finish_link_login((result or {}).get("session") or {}, generation)
+            return
+        if state == "expired":
+            self._expire_link()
             return
         self._link_countdown.stop()
         self._link_expires_at = 0.0
@@ -3548,23 +3687,18 @@ class MusicBoxBridge(QObject):
             self._link_stop.set()
         if state in ("done", "cancelled"):
             self._set_link(state="", qr="", code="", url="", error="")
-        elif state == "expired":
-            elapsed = (time.monotonic() - self._link_started_at) if self._link_started_at > 0 else 0.0
-            if not self.authenticated and self._cloud.configured and elapsed >= 5.0 and self._link_auto_retries < 3:
-                self._auto_refresh_link()
-                return
-            self._set_link(state="expired",
-                           error=i18n.tr("El código caducó. Genera uno nuevo."))
         else:
-            self._set_link(state="error", error=(result or {}).get("message") or error
+            self._set_link(state="error", error=(result or {}).get("message")
                            or i18n.tr("No se pudo iniciar sesión con el teléfono."))
 
-    def _finish_link_login(self, session):
+    def _finish_link_login(self, session, generation):
         token = session.get("google_id_token", "")
         if not token:
             self._link_busy = False
             self._set_link(state="error", error=i18n.tr("La aprobación llegó incompleta."))
             return
+        self._auth_busy = True
+        self.authChanged.emit()
         self._set_link(state="approved")
 
         def worker():
@@ -3575,9 +3709,10 @@ class MusicBoxBridge(QObject):
                 state = self._cloud.load_state()
                 self._authResult.emit({"user": user, "state": state, "fresh": True,
                                        "refresh": self._cloud.refresh_token}, "")
-                self._linkResult.emit({"state": "done"}, "")
+                self._linkResult.emit({"state": "done"}, generation)
             except Exception as exc:
-                self._linkResult.emit({"state": "error", "message": str(exc)}, "")
+                self._authResult.emit({}, str(exc))
+                self._linkResult.emit({"state": "error", "message": str(exc)}, generation)
 
         threading.Thread(target=worker, daemon=True, name="musicbox-link-session").start()
 
@@ -3619,6 +3754,8 @@ class MusicBoxBridge(QObject):
         if result and result.get("fresh"):
             self._settings.setValue("signedInAt", int(time.time() * 1000))
         if result:
+            self._cloud_session += 1
+            self._cloud_save_request = None
             self._user = dict(result.get("user") or {})
             uid = self._user.get("uid", "")
             owner = self._settings.value("lastFirebaseUid", "", str)
@@ -3631,14 +3768,14 @@ class MusicBoxBridge(QObject):
             self._cloud_snapshot = dict(state)
             self._sync_base = {"remote": self._section_hash(state.get("playlists")), "local": None}
             self._sync_base_section = deepcopy(state.get("playlists") or {})
-            self._cloud_confirmed_base = deepcopy(self._sync_base_section)
             self._cloud_dirty = False
             if self._settings.value("lastFirebaseUid", "", str) == uid:
                 try:
                     saved_base = json.loads(self._settings.value("playlistSyncBase/" + uid, "null", str) or "null")
                     if isinstance(saved_base, dict) and isinstance(state.get("playlists"), dict):
                         state = dict(state, playlists=playlist_sync.merge_playlists(
-                            saved_base, self._cloud_state().get("playlists"), state["playlists"]))
+                            saved_base, self._cloud_state().get("playlists"), state["playlists"],
+                            path_ids=self._path_ids))
                 except (TypeError, ValueError):
                     pass
             self._settings.setValue("playlistSyncBase/" + uid, json.dumps(self._sync_base_section))
@@ -3709,6 +3846,10 @@ class MusicBoxBridge(QObject):
         self._sign_out_locally("")
 
     def _sign_out_locally(self, message):
+        self._cloud_session += 1
+        self._cloud_save_request = None
+        self._cloud_retry_timer.stop()
+        self._device_poll_busy = False
         if getattr(self, "_connect", None): self._connect.stop(mark_offline=True)
         self._settings.remove("firebaseRefreshToken")
         self._settings.remove("signedInAt")
@@ -3726,36 +3867,52 @@ class MusicBoxBridge(QObject):
         if not self._user or self._auth_busy or getattr(self, "_device_poll_busy", False):
             return
         self._device_poll_busy = True
-        uid = self._user.get("uid")
-        generation = self._cloud_sync_generation
+        request = self._cloud_read_ticket()
         def worker():
             try:
                 revoked = self._is_revoked()
                 state = {} if revoked else self._cloud.load_state()
             except Exception:
                 state, revoked = None, False
-            self._devicesPolled.emit({"uid": uid, "generation": generation, "state": state}, revoked)
+            self._devicesPolled.emit(dict(request, state=state), revoked)
         threading.Thread(target=worker, daemon=True).start()
+
+    def _cloud_read_ticket(self):
+        self._cloud_read_request += 1
+        return {"uid": self._user.get("uid"), "session": self._cloud_session,
+                "generation": self._cloud_sync_generation, "read": self._cloud_read_request,
+                "duringSave": self._cloud_save_request is not None}
+
+    def _same_cloud_session(self, request):
+        return (bool(self._user) and request.get("uid") == self._user.get("uid")
+                and request.get("session", self._cloud_session) == self._cloud_session)
+
+    def _current_cloud_read(self, request):
+        return (self._same_cloud_session(request) and not request.get("duringSave")
+                and self._cloud_save_request is None
+                and request["generation"] == self._cloud_sync_generation
+                and request.get("read", self._cloud_read_request) == self._cloud_read_request)
 
     @Slot(object, bool)
     def _apply_polled_devices(self, result, revoked):
+        if not self._same_cloud_session(result):
+            return
         self._device_poll_busy = False
         if result.get("state") is None: return
-        if not self._user or result["uid"] != self._user.get("uid"):
-            return
         if revoked:
             self._sign_out_locally(i18n.tr("Tu sesión se cerró desde otro dispositivo."))
             return
         state = result["state"]
-        if result["generation"] == self._cloud_sync_generation:
+        current = self._current_cloud_read(result)
+        if current:
             self._apply_preferences(state)
         self._apply_account_activity(state.get("activity", {}))
         if self._clicks_stats.merge(state.get("clicks")):
             self._save_clicks()
-        if isinstance(state.get("playlists"), dict) and state["playlists"] != self._sync_base_section:
+        if current and isinstance(state.get("playlists"), dict) and state["playlists"] != self._sync_base_section:
             self._apply_remote_playlists({"syncedPlaylists": state["playlists"], "uid": self._user["uid"]})
-        elif self._cloud_dirty or (isinstance(self._sync_base_section, dict) and self._sync_base_section
-                                   and self._cloud_state().get("playlists") != self._sync_base_section):
+        elif current and (self._cloud_dirty or (self._sync_base_section
+                                                 and self._cloud_state().get("playlists") != self._sync_base_section)):
             self._schedule_cloud_save()
         devices = state.get("devices")
         if isinstance(devices, dict) and devices:
@@ -3803,7 +3960,7 @@ class MusicBoxBridge(QObject):
             "pinnedPlaylists": sorted(getattr(self, "_pinned_playlists", set()) & self._playlists.keys()),
         }
         state = dict(self._cloud_snapshot)
-        devices = state.get("devices") if isinstance(state.get("devices"), dict) else {}
+        devices = dict(state["devices"]) if isinstance(state.get("devices"), dict) else {}
         devices[self._device_id] = {"name": platform.node() or "Este PC", "platform": "Windows", "lastSeen": int(time.time() * 1000)}
         state.update({"schema": 1, "darkMode": self._dark_mode,
                       "favorites": sorted(self._favorites), "library": library,
@@ -3819,10 +3976,11 @@ class MusicBoxBridge(QObject):
         if self._user and self._cloud_dirty:
             self._schedule_cloud_save()
 
-    @Slot(str)
-    def _on_cloud_save_failed(self, uid):
-        if not self._user or self._user.get("uid") != uid:
+    @Slot(object)
+    def _on_cloud_save_failed(self, request):
+        if request != self._cloud_save_request or not self._same_cloud_session(request):
             return
+        self._cloud_save_request = None
         self._cloud_dirty = True
         if not self._cloud_retry_timer.isActive():
             self._cloud_retry_timer.start()
@@ -3831,23 +3989,27 @@ class MusicBoxBridge(QObject):
         if not self._user:
             return
         self._cloud_dirty = True
-        self._cloud_retry_timer.stop()
         self._cloud_sync_generation += 1
-        generation = self._cloud_sync_generation
-        uid = self._user.get("uid")
+        if self._cloud_save_request is not None:
+            return
+        self._cloud_retry_timer.stop()
+        request = self._cloud_save_request = {
+            "uid": self._user.get("uid"), "session": self._cloud_session,
+            "generation": self._cloud_sync_generation,
+        }
         state = deepcopy(self._cloud_state())
         changed_prefs = self._pending_prefs()
         local_prefs = self._all_preferences()
-        fallback_baseline = deepcopy(self._sync_base_section)
+        baseline = deepcopy(self._sync_base_section)
+        path_ids = dict(self._path_ids)
 
         def worker():
             with self._cloud_sync_lock:
-                if generation != self._cloud_sync_generation or self._user.get("uid") != uid:
+                if not self._same_cloud_session(request):
                     return
-                baseline = deepcopy(self._cloud_confirmed_base) if self._cloud_confirmed_base else fallback_baseline
                 try:
                     def update(remote):
-                        if self._user.get("uid") != uid:
+                        if not self._same_cloud_session(request):
                             raise RuntimeError("La sesión cambió durante la sincronización")
                         merged = dict(remote)
                         for key in ("schema", "darkMode"):
@@ -3860,7 +4022,7 @@ class MusicBoxBridge(QObject):
                         merged["preferences"] = preferences
                         merged["darkMode"] = preferences["darkMode"]
                         merged["playlists"] = playlist_sync.merge_playlists(
-                            baseline, state.get("playlists"), remote.get("playlists"))
+                            baseline, state.get("playlists"), remote.get("playlists"), path_ids=path_ids)
                         merged["favorites"] = merged["playlists"].get("playlists", {}).get("Favoritos", [])
                         self._clicks_stats.merge(remote.get("clicks"))
                         merged["clicks"] = self._clicks_stats.export()
@@ -3872,13 +4034,13 @@ class MusicBoxBridge(QObject):
                         return merged
 
                     synced = self._cloud.update_state(update)
-                    self._cloud_confirmed_base = deepcopy(synced.get("playlists") or {})
                     self._remotePlaylists.emit({"syncedPlaylists": synced["playlists"],
-                                               "localSnapshot": state["playlists"], "uid": uid, "sentPrefs": changed_prefs,
+                                               "localSnapshot": state["playlists"], "request": request,
+                                               "uid": request["uid"], "sentPrefs": changed_prefs,
                                                "activity": synced.get("activity", {})})
                 except Exception:
                     # Se conserva la copia local y se reintenta automáticamente tras unos segundos.
-                    self._cloudSaveFailed.emit(uid or "")
+                    self._cloudSaveFailed.emit(request)
         threading.Thread(target=worker, daemon=True).start()
 
     @Slot(object)
@@ -3887,6 +4049,9 @@ class MusicBoxBridge(QObject):
             return
         incoming = data.get("syncedPlaylists", data)
         if "uid" in data and data["uid"] != self._user.get("uid"):
+            return
+        request = data.get("request")
+        if request is not None and (request != self._cloud_save_request or not self._same_cloud_session(request)):
             return
         if "activity" in data:
             self._apply_account_activity(data["activity"])
@@ -3898,7 +4063,6 @@ class MusicBoxBridge(QObject):
         current = self._cloud_state().get("playlists", {})
         baseline = data.get("localSnapshot", self._sync_base_section)
         self._sync_base_section = deepcopy(incoming)
-        self._cloud_confirmed_base = deepcopy(incoming)
         if self._user.get("uid"):
             self._settings.setValue("playlistSyncBase/" + self._user["uid"], json.dumps(incoming))
         prev_cloud_view = (
@@ -3910,7 +4074,7 @@ class MusicBoxBridge(QObject):
             set(self._favorites),
             dict(self._online_tracks),
         )
-        data = playlist_sync.merge_playlists(baseline, current, incoming)
+        data = playlist_sync.merge_playlists(baseline, current, incoming, path_ids=self._path_ids)
         if isinstance(data.get("entryAddedAt"), dict): self._entry_added_at = data["entryAddedAt"]
         if isinstance(data.get("playlists"), dict):
             self._playlists = dict(data["playlists"])
@@ -3944,7 +4108,12 @@ class MusicBoxBridge(QObject):
             self.discoveryChanged.emit()
             self.playerChanged.emit()
             self._reconcile_auto_downloads()
-        if data != incoming:
+        # La siguiente escritura toma su copia solo después de incorporar esta
+        # confirmación, incluidas las adiciones hechas desde otros dispositivos.
+        pending = request is not None and request["generation"] != self._cloud_sync_generation
+        if request is not None:
+            self._cloud_save_request = None
+        if pending or data != incoming:
             self._schedule_cloud_save()
         else:
             self._cloud_dirty = False
@@ -4384,16 +4553,14 @@ class MusicBoxBridge(QObject):
         self._library_scan_generation += 1
         generation = self._library_scan_generation
         refresh_cloud = bool(getattr(self, "_library_refresh_requested", False) and self._user.get("uid"))
-        uid = self._user.get("uid")
-        baseline = deepcopy(self._sync_base_section) if refresh_cloud else {}
+        request = self._cloud_read_ticket() if refresh_cloud else None
 
         def worker():
             try:
                 result = {"generation": generation, "files": self._scan_library_files()}
-                if refresh_cloud:
+                if request is not None:
                     result["remote"] = self._cloud.load_state()
-                    result["uid"] = uid
-                    result["baseline"] = baseline
+                    result["request"] = request
             except Exception:
                 result = {"generation": generation, "error": True}
             self._libraryScanReady.emit(result)
@@ -4437,9 +4604,9 @@ class MusicBoxBridge(QObject):
         self._library_scan_running = False
         self.libraryRefreshChanged.emit()
         if not result.get("error"):
-            if result.get("remote", {}).get("playlists"):
-                self._apply_remote_playlists({"syncedPlaylists": result["remote"]["playlists"],
-                                             "localSnapshot": result["baseline"], "uid": result["uid"]})
+            remote = result.get("remote", {}).get("playlists")
+            if isinstance(remote, dict) and self._current_cloud_read(result["request"]):
+                self._apply_remote_playlists({"syncedPlaylists": remote, "uid": result["request"]["uid"]})
             self._apply_library_files(result.get("files") or [], persist_cache=True)
         if getattr(self, "_library_refresh_requested", False):
             self._library_refresh_requested = False
@@ -4488,7 +4655,7 @@ class MusicBoxBridge(QObject):
         if self._search_results:
             for item in self._search_results:
                 vid = item.get("id", "")
-                self._mark_local(item, vid, item.get("title", ""))
+                self._mark_local(item, vid)
                 item["favorite"] = bool(f"youtube:{vid}" in self._favorites or item.get("url", "") in self._favorites)
             self.searchResultsChanged.emit()
         self.discoveryChanged.emit()
@@ -4523,7 +4690,7 @@ class MusicBoxBridge(QObject):
             if meta:
                 meta = dict(meta)
                 meta["title"] = meta.get("title") or vid
-                self._mark_local(meta, vid, meta.get("title", ""))
+                self._mark_local(meta, vid)
                 meta["favorite"] = self._is_fav(meta)
                 meta["web"] = True
                 meta["playlistKey"] = k
@@ -4686,7 +4853,7 @@ class MusicBoxBridge(QObject):
             if item.get("kind") in ("artist", "album", "playlist"):
                 continue
             vid = item.get("id", "")
-            self._mark_local(item, vid, item.get("title", ""))
+            self._mark_local(item, vid)
             item["favorite"] = bool(f"youtube:{vid}" in self._favorites or item.get("url", "") in self._favorites)
         self._search_results = results
         self._search_artists = artists
@@ -4737,7 +4904,7 @@ class MusicBoxBridge(QObject):
                 continue
             known.add(vid)
             if item.get("kind") not in ("artist", "album", "playlist"):
-                self._mark_local(item, vid, item.get("title", ""))
+                self._mark_local(item, vid)
                 item["favorite"] = bool(f"youtube:{vid}" in self._favorites or item.get("url", "") in self._favorites)
             fresh.append(item)
         self._search_results = self._search_results + fresh

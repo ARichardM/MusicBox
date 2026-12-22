@@ -118,7 +118,7 @@ public class AccountLayoutDeviceTest {
         PlaylistManager manager=PlaylistManager.getInstance(context);
         JSONObject previous=new JSONObject(manager.exportJson().toString());
         JSONArray entries=new JSONArray();JSONObject online=new JSONObject();
-        for(int i=0;i<80;i++){String id=String.format(java.util.Locale.ROOT,"chrome%05d",i);entries.put("youtube:"+id);online.put(id,new JSONObject().put("title","Tema "+i).put("channel","Demostración").put("duration",120));}
+        for(int i=0;i<80;i++){String id=String.format(java.util.Locale.ROOT,"chrome%05d",i);entries.put("youtube:"+id);online.put(id,new JSONObject().put("title","Tema "+i).put("channel","Demostración").put("duration",120).put("thumbnail","https://example.invalid/cover"));}
         manager.importJson(new JSONObject().put("playlists",new JSONObject().put("Favoritos",new JSONArray()).put("Prueba de controles",entries)).put("onlineTracks",online));
         context.getSharedPreferences("musicbox_prefs",0).edit().putBoolean("all_permissions_requested_v1",true).commit();
         PreviewMainActivity activity=launch(PreviewMainActivity.class);
@@ -133,14 +133,46 @@ public class AccountLayoutDeviceTest {
             waitFor(()->main(()->controls.getHeight()>0&&rows.getHeight()>200));
             int[] rect=main(()->{int[] location=new int[2];rows.getLocationOnScreen(location);return new int[]{location[0]+rows.getWidth()/2,location[1],rows.getHeight()};});
             UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+            device.takeScreenshot(new java.io.File(activity.getFilesDir(),"collection-expanded.png"));
             // Keep the gesture inside the rows: the mini-player overlays the bottom of this viewport.
+            // Plegar los controles desplaza la lista; ese desplazamiento no debe volver a desplegarlos (parpadeo).
+            java.util.List<Integer> heights=new java.util.concurrent.CopyOnWriteArrayList<>();
+            View.OnLayoutChangeListener record=(v,l,t,r,b,ol,ot,or,ob)->heights.add(b-t);
+            main(()->{controls.addOnLayoutChangeListener(record);return true;});
             device.swipe(rect[0],rect[1]+rect[2]*2/3,rect[0],rect[1]+80,24);
             waitFor(()->main(()->controls.getHeight()==0));
+            main(()->{controls.removeOnLayoutChangeListener(record);return true;});
+            boolean grewBack=false;
+            for(int i=1;i<heights.size();i++) if(heights.get(i)>heights.get(i-1)) grewBack=true;
+            assertFalse("Controls flicker while collapsing: "+heights,grewBack);
             Thread.sleep(400);
             assertEquals("Controls remain collapsed after layout settles",0,(int)main(()->controls.getHeight()));
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                    (int) main(controls::getImportantForAccessibility));
+            device.takeScreenshot(new java.io.File(activity.getFilesDir(),"collection-collapsed.png"));
             rect=main(()->{int[] location=new int[2];rows.getLocationOnScreen(location);return new int[]{location[0]+rows.getWidth()/2,location[1],rows.getHeight()};});
             device.swipe(rect[0],rect[1]+80,rect[0],rect[1]+rect[2]*2/3,24);
-            waitFor(()->main(()->controls.getHeight()>0&&controls.getAlpha()>.95f));
+            waitFor(()->main(()->controls.getHeight()>0&&controls.getAlpha()==1f));
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, (int) main(controls::getImportantForAccessibility));
+
+            androidx.recyclerview.widget.RecyclerView list = (androidx.recyclerview.widget.RecyclerView) rows;
+            androidx.recyclerview.widget.LinearLayoutManager layout =
+                    (androidx.recyclerview.widget.LinearLayoutManager) list.getLayoutManager();
+            main(() -> { list.stopScroll(); layout.scrollToPositionWithOffset(25, -8); return true; });
+            waitFor(() -> main(() -> layout.findFirstVisibleItemPosition() == 25));
+            Method toggle = MainActivity.class.getDeclaredMethod("setCollectionControlsHidden", boolean.class, boolean.class);
+            toggle.setAccessible(true);
+            main(() -> {
+                try {
+                    toggle.invoke(activity, true, true);
+                    toggle.invoke(activity, false, true);
+                    toggle.invoke(activity, true, true);
+                } catch (Exception error) { throw new AssertionError(error); }
+                return true;
+            });
+            waitFor(() -> main(() -> controls.getHeight() == 0));
+            assertEquals(25, (int) main(layout::findFirstVisibleItemPosition));
+            assertEquals(-8, (int) main(() -> layout.findViewByPosition(25).getTop() - list.getPaddingTop()));
         } catch(Throwable error){
             System.out.println(main(()->{androidx.recyclerview.widget.RecyclerView list=activity.findViewById(R.id.recyclerLibrary);View controls=activity.findViewById(R.id.collectionControls);return "Chrome height="+controls.getHeight()+" alpha="+controls.getAlpha()+" rows="+list.getAdapter().getItemCount()+" canUp="+list.canScrollVertically(-1); }));
             UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).takeScreenshot(new java.io.File(activity.getExternalFilesDir(null),"chrome-failure.png"));

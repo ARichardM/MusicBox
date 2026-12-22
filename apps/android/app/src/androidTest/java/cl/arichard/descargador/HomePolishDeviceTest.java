@@ -99,9 +99,83 @@ public class HomePolishDeviceTest {
             if (song.getPath().contains("/" + pkg + "/files/Music/Verification/")) samples.add(song);
         assumeTrue("Synthetic verification samples exist", samples.size() >= 3);
         context.getSharedPreferences("musicbox_prefs", 0).edit().putBoolean("dark_mode", true).commit();
+        // La app reabre la última carpeta visitada; cada prueba debe empezar en Inicio y no donde terminó la anterior.
+        context.getSharedPreferences("library_navigation", 0).edit().clear().commit();
     }
 
     @After public void stopAudio() { action(player::stopAndRelease); }
+
+    private static List<View> mixCards(View view, List<View> found) {
+        if ("homeMixCard".equals(view.getTag())) found.add(view);
+        if (view instanceof android.view.ViewGroup)
+            for (int i = 0; i < ((android.view.ViewGroup) view).getChildCount(); i++) mixCards(((android.view.ViewGroup) view).getChildAt(i), found);
+        return found;
+    }
+
+    @Test public void homeMixesShowCoversAndWeeklyMixSkipsSongsSavedLater() throws Exception {
+        String[] ids = {"JVQxUFuvLSg", "N5SC0seO8jg", "Q0TEUMPIhk8", "fHI8X4OXluQ", "kTJczUoc26U", "TUVcZfQe-Kw"};
+        List<SearchResult> pool = new ArrayList<>();
+        for (int i = 0; i < ids.length; i++)
+            pool.add(new SearchResult(ids[i], "Mix verificación " + i, "Artista " + i, 200,
+                    "https://i.ytimg.com/vi/" + ids[i] + "/mqdefault.jpg", "https://www.youtube.com/watch?v=" + ids[i]));
+        String playlist = "Verificación mix semanal";
+        PlaylistManager manager = PlaylistManager.getInstance(context);
+        context.getSharedPreferences("recommendations", 0).edit().remove("weekly:guest").commit();
+        MainActivity activity = (MainActivity) launch(PreviewMainActivity.class);
+        Class<?> mixType = Class.forName("cl.arichard.descargador.data.RecommendationEngine$Mix");
+        java.lang.reflect.Constructor<?> newMix = mixType.getDeclaredConstructor(String.class, String.class, List.class);
+        newMix.setAccessible(true);
+        List<Object> mixes = new ArrayList<>();
+        mixes.add(newMix.newInstance("Semilla", "Taylor Swift", new ArrayList<>(pool)));
+        mixes.add(newMix.newInstance("Otra semilla", "", new ArrayList<>(pool.subList(0, 3))));
+        java.lang.reflect.Constructor<?> newResult = cl.arichard.descargador.data.RecommendationEngine.Result.class
+                .getDeclaredConstructor(List.class, List.class, String.class, List.class, List.class);
+        newResult.setAccessible(true);
+        Object result = newResult.newInstance(new ArrayList<>(pool), new ArrayList<>(), "seeds", mixes, new ArrayList<>(pool));
+        Method render = MainActivity.class.getDeclaredMethod("populateHomeMixes"); render.setAccessible(true);
+        Method ensure = MainActivity.class.getDeclaredMethod("ensureRecommender"); ensure.setAccessible(true);
+        MainUiState state = main(() -> new androidx.lifecycle.ViewModelProvider(activity).get(MainUiState.class));
+        Runnable apply = () -> action(() -> {
+            state.forYou = (cl.arichard.descargador.data.RecommendationEngine.Result) result;
+            try { ensure.invoke(activity); render.invoke(activity); } catch (Exception e) { throw new AssertionError(e); } });
+        Thread.sleep(1500);
+        try {
+            apply.run();
+            LinearLayout host = activity.findViewById(R.id.homeMixes);
+            List<View> cards = main(() -> mixCards(host, new ArrayList<>()));
+            assertTrue("Weekly and quick mixes are shown", cards.size() >= 3);
+            assertEquals(Tr.t("Tu mix semanal") + ", 6" + Tr.t(" canciones"), main(() -> cards.get(0).getContentDescription().toString()));
+            assertEquals(Tr.t("Mix de %1").replace("%1", "Taylor Swift") + ", 6" + Tr.t(" canciones"),
+                    main(() -> cards.get(1).getContentDescription().toString()));
+            assertTrue("Cover collage is square", main(() -> {
+                View art = ((android.view.ViewGroup) cards.get(0)).getChildAt(0);
+                return art.getWidth() > 0 && art.getWidth() == art.getHeight();
+            }));
+            action(() -> { View scroll = activity.findViewById(R.id.homeMixes);
+                int[] at = new int[2]; scroll.getLocationInWindow(at);
+                for (android.view.ViewParent parent = scroll.getParent(); parent != null; parent = parent.getParent())
+                    if (parent instanceof android.widget.ScrollView || parent instanceof androidx.core.widget.NestedScrollView) {
+                        ((View) parent).scrollTo(0, Math.max(0, scroll.getTop() - 40)); break; } });
+            Thread.sleep(2500);
+            apply.run();
+            Thread.sleep(1500);
+            device.takeScreenshot(new java.io.File(context.getExternalFilesDir(null), "home-mixes.png"));
+            // Guardar una canción después de generar el mix la quita de la tarjeta y de la cola.
+            manager.createPlaylist(playlist);
+            manager.addSongToPlaylist(playlist, "youtube:" + ids[0]);
+            apply.run();
+            List<View> refreshed = main(() -> mixCards(host, new ArrayList<>()));
+            assertEquals(Tr.t("Tu mix semanal") + ", 5" + Tr.t(" canciones"), main(() -> refreshed.get(0).getContentDescription().toString()));
+            action(() -> refreshed.get(0).performClick());
+            waitFor(() -> !player.getQueue().isEmpty());
+            for (Song song : player.getQueue()) assertNotEquals("youtube:" + ids[0], song.getPath());
+            assertEquals(5, player.getQueue().size());
+        } finally {
+            manager.deletePlaylist(playlist);
+            context.getSharedPreferences("recommendations", 0).edit().remove("weekly:guest").commit();
+            action(activity::finish);
+        }
+    }
 
     @Test public void topLibraryShowsOneRowForThreeCopiesWithoutMutatingTheLibrary() throws Exception {
         MainActivity activity = (MainActivity) launch(PreviewMainActivity.class);
@@ -157,6 +231,30 @@ public class HomePolishDeviceTest {
             if (name.equals(((TextView) card.findViewById(R.id.txtFolderName)).getText().toString())) return card;
         }
         return null;
+    }
+
+    /** Con la música en pausa la pantalla no debe recalcular el diseño en cada cuadro: gasta batería e impide quedar inactiva. */
+    @Test public void nowPlayingStaysIdleWhilePaused() throws Exception {
+        action(() -> player.playSong(samples.get(0), Collections.singletonList(samples.get(0))));
+        waitFor(() -> main(() -> !player.isLoading()));
+        action(player::pause);
+        context.startActivity(new Intent(context, NowPlayingActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        AtomicReference<android.app.Activity> resumed = new AtomicReference<>();
+        waitFor(() -> main(() -> {
+            for (android.app.Activity a : androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED))
+                if (a instanceof NowPlayingActivity) resumed.set(a);
+            return resumed.get() != null;
+        }));
+        Thread.sleep(2500);
+        View root = main(() -> resumed.get().getWindow().getDecorView());
+        int[] layouts = {0};
+        android.view.ViewTreeObserver.OnGlobalLayoutListener listener = () -> layouts[0]++;
+        action(() -> root.getViewTreeObserver().addOnGlobalLayoutListener(listener));
+        Thread.sleep(700);
+        action(() -> root.getViewTreeObserver().removeOnGlobalLayoutListener(listener));
+        action(() -> resumed.get().finish());
+        assertTrue("Layout passes while paused: " + layouts[0], layouts[0] <= 2);
     }
 
     @Test public void queueArtworkHasAnInsetAndRoundedClipping() throws Exception {
@@ -232,9 +330,10 @@ public class HomePolishDeviceTest {
     }
 
     @Test public void artistKeepsMiniPlayerAndPlaybackControlsAcrossScreens() throws Exception {
+        // Desde Android 15 solo la app en primer plano recibe el foco de audio: se reproduce con la pantalla ya abierta.
+        ArtistActivity activity = (ArtistActivity) launch(ArtistActivity.class);
         action(() -> player.playSong(samples.get(0), new ArrayList<>(samples.subList(0, 3))));
         waitFor(() -> main(() -> !player.isLoading()));
-        ArtistActivity activity = (ArtistActivity) launch(ArtistActivity.class);
         view("miniPlayerLayout");
         assertEquals(samples.get(0).getTitle(), view("txtMiniTitle").getText());
         waitFor(() -> main(player::isPlaying));
@@ -266,7 +365,8 @@ public class HomePolishDeviceTest {
         waitFor(() -> main(() -> {
             View row = dialog.getListView().getChildAt(position - dialog.getListView().getFirstVisiblePosition());
             return row != null && ((android.view.ViewGroup) row.findViewById(R.id.playlistChoiceCover)).getChildCount() > 0
-                    && ((android.view.ViewGroup) row.findViewById(R.id.playlistChoiceCover)).getChildAt(0) instanceof ImageView;
+                    && ((android.view.ViewGroup) row.findViewById(R.id.playlistChoiceCover)).getChildAt(0) instanceof ImageView
+                    && row.findViewById(R.id.playlistChoiceCover).getContentDescription() != null;
         }));
         action(() -> dialog.getListView().performItemClick(null, position, position));
         assertEquals(name, selected.get());
@@ -275,6 +375,17 @@ public class HomePolishDeviceTest {
         int last = main(() -> create.getListView().getAdapter().getCount() - 1);
         action(() -> create.getListView().performItemClick(null, last, last));
         assertNull(selected.get());
+
+        String source = "Verificación origen del movimiento";
+        manager.createPlaylist(source);
+        manager.addSongToPlaylist(source, samples.get(2).getPath());
+        action(() -> cl.arichard.descargador.util.SongActions.moveToPlaylist(activity, source, samples.get(2), () -> {}));
+        UiObject2 destination = device.wait(Until.findObject(By.text(name)), 10000);
+        assertNotNull(destination);
+        device.takeScreenshot(new java.io.File(activity.getFilesDir(), "playlist-move-picker.png"));
+        destination.click();
+        waitFor(() -> manager.getSongPaths(source).isEmpty());
+        assertEquals(1, manager.getSongPaths(name).size());
     }
 
     @Test public void importerFiltersUpdateWhenChoosingAndReportCanReturnToPendingSongs() throws Exception {

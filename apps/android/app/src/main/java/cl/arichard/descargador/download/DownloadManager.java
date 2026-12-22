@@ -378,7 +378,6 @@ public final class DownloadManager {
         }
         String id = FileNames.videoId(finished.path);
         if (id != null) {
-            context.getSharedPreferences("downloaded_videos", Context.MODE_PRIVATE).edit().putBoolean(id, true).apply();
             cl.arichard.descargador.data.PlaylistManager.getInstance(context).linkLocalFile(finished.path, id);
         }
         if (saveArtwork && !artist.isEmpty() && file.isFile()) {

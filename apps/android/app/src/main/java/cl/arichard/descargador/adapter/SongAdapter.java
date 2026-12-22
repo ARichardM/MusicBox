@@ -94,7 +94,7 @@ public class SongAdapter extends RecyclerView.Adapter<SongAdapter.SongViewHolder
     private boolean fileExists(String path) {
         if (path == null) return false;
         Boolean cached = fileExists.get(path);
-        if (cached == null) { cached = new File(path).exists(); fileExists.put(path, cached); }
+        if (cached == null) { cached = new File(path).isFile(); fileExists.put(path, cached); }
         return cached;
     }
 
@@ -393,8 +393,7 @@ public class SongAdapter extends RecyclerView.Adapter<SongAdapter.SongViewHolder
 
         String videoId = song.getVideoId();
         boolean downloading = videoId != null && downloadingVideoIds.contains(videoId);
-        boolean savedOnline = videoId != null && context.getSharedPreferences("downloaded_videos", Context.MODE_PRIVATE)
-                .getBoolean(videoId, false);
+        boolean savedOnline = PlaylistManager.getInstance(context).hasLocalCopy(videoId);
         boolean isLocalFile = fileExists(song.getPath());
         holder.imgDownloadedBadge.animate().cancel();
         if (downloading && !selectionMode) {
@@ -510,7 +509,7 @@ public class SongAdapter extends RecyclerView.Adapter<SongAdapter.SongViewHolder
         if (holder.imgDownloadedBadge != null) {
             String id = song.getVideoId();
             boolean busy = id != null && downloadingVideoIds.contains(id);
-            boolean saved = id != null && context.getSharedPreferences("downloaded_videos", Context.MODE_PRIVATE).getBoolean(id, false);
+            boolean saved = PlaylistManager.getInstance(context).hasLocalCopy(id);
             holder.imgDownloadedBadge.setVisibility((fileExists(song.getPath()) || saved) && !busy && !selectionMode ? View.VISIBLE : View.GONE);
         }
         if (animate && selectionMode && isSelected) cl.arichard.descargador.util.SafeTap.pop(holder.imgIndicator, true);

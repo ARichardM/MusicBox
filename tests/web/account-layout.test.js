@@ -12,6 +12,98 @@ let cloud={playlists:{playlists:{Favoritos:[],Mix:tracks.slice(0,2).map(row=>'yo
   onlineTracks:Object.fromEntries(tracks.map(row=>[row.id,row])),entryAddedAt:{Mix:{'youtube:verify00000':100,'youtube:verify00001':200}}},preferences:{crossfadeSeconds:4,autoplay:false,librarySort:'recent:1'}};
 let releaseLock=null,lock=Promise.resolve();
 const pages=[];
+async function waitForControls(page, hidden) {
+  await page.waitForFunction(expected => {
+    const controls = document.querySelector('.collection-controls');
+    return controls && controls.classList.contains('controls-hidden') === expected
+      && Number(getComputedStyle(controls.firstElementChild).opacity) === (expected ? 0 : 1);
+  }, hidden);
+}
+
+function collectionGeometry() {
+  const main = document.getElementById('main-content');
+  const controls = main.querySelector('.collection-controls');
+  const list = main.querySelector('#library-content-list');
+  const viewport = main.getBoundingClientRect();
+  return {
+    scroll: main.scrollTop,
+    controlsTop: controls.getBoundingClientRect().top - viewport.top,
+    height: controls.offsetHeight,
+    listOffset: list.getBoundingClientRect().top - viewport.top + main.scrollTop
+  };
+}
+
+async function verifyQrRecovery(browser, url) {
+  const context = await browser.newContext({ viewport: { width: 1180, height: 760 },
+    locale: 'es-CL', serviceWorkers: 'block' });
+  try {
+    const page = await context.newPage();
+    const cancelled = [];
+    let starts = 0;
+    const qrSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" fill="white"/><path d="M2 2h12v12H2zM22 2h12v12H22zM2 22h12v12H2zM22 22h5v5h-5z"/></svg>';
+    await page.route('https://**/*', route => route.abort());
+    await page.route('**/api/auth/link/**', async route => {
+      const action = new URL(route.request().url()).pathname.split('/').pop();
+      if (action === 'start') {
+        starts++;
+        const ticket = { code: 'QRTEST' + starts, poll_token: 'isolated-test-token',
+          expires_in: starts === 2 ? 2 : 90 };
+        if (starts > 1) ticket.qr_svg = qrSvg;
+        return route.fulfill({ json: ticket });
+      }
+      if (action === 'QRTEST1.svg') return; // Simula una imagen cuya respuesta queda pendiente.
+      if (action === 'cancel') cancelled.push(route.request().postDataJSON().code);
+      return route.fulfill({ json: { state: 'pending' } });
+    });
+    await page.goto(url);
+    await page.waitForFunction(() => storage.db && loginControlsReady);
+    await page.evaluate(() => {
+      fbAuth = {};
+      state.user = null;
+      checkAuthSession();
+    });
+    await page.waitForFunction(() => {
+      const frame = document.querySelector('#qr-login-frame');
+      return frame.classList.contains('ready') &&
+        document.querySelector('#qr-login-code').textContent === 'QRTEST3' &&
+        document.querySelector('#qr-login-image').naturalWidth > 0;
+    }, null, { timeout: 20000 });
+    assert.deepEqual(cancelled, ['QRTEST1'], 'The stalled image is cancelled and a valid QR renews on expiry');
+    await page.screenshot({ path: path.join(artifacts, 'login-qr-recovered-1180.png') });
+
+    const popupAttempts = await page.evaluate(async () => {
+      window.firebase = { auth: { GoogleAuthProvider: class { addScope() {} } } };
+      let attempts = 0;
+      fbAuth.signInWithPopup = async () => {
+        attempts++;
+        throw Object.assign(new Error('Popup cancelled by the test'), { code: 'auth/popup-closed-by-user' });
+      };
+      const google = document.querySelector('#google-login-btn');
+      await Promise.all([google.onclick(), google.onclick()]);
+      return attempts;
+    });
+    assert.equal(popupAttempts, 1, 'Concurrent clicks share a single attempt to open Google');
+    assert(await page.locator('#google-login-btn').isEnabled());
+    assert(await page.locator('#qr-login-frame.ready').isVisible());
+  } finally {
+    await context.close();
+  }
+}
+
+async function swipe(client, x, from, to) {
+  await client.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[{x,y:from}]});
+  for (let step = 1; step <= 10; step++) {
+    const y = Math.round(from + (to - from) * step / 10);
+    await client.send('Input.dispatchTouchEvent', {type:'touchMove', touchPoints:[{x,y}]});
+  }
+  // El dedo se detiene antes de soltar: sin velocidad final no queda una inercia que convierta el siguiente toque en «frenar».
+  for (let hold = 0; hold < 6; hold++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.send('Input.dispatchTouchEvent', {type:'touchMove', touchPoints:[{x,y:to}]});
+  }
+  await client.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
+}
+
 const server=http.createServer(async(req,res)=>{
   try{
     const url=new URL(req.url,'http://localhost');
@@ -30,6 +122,7 @@ const server=http.createServer(async(req,res)=>{
   const browser=await chromium.launch({headless:process.env.MUSICBOX_VISIBLE!=='1'});
   const errors=[];
   try{
+    await verifyQrRecovery(browser, `http://127.0.0.1:${server.address().port}/?verification=1`);
     for(let i=0;i<2;i++){
       const context=await browser.newContext({viewport:{width:1180,height:760},locale:'es-CL',serviceWorkers:'block'}),page=await context.newPage();pages.push(page);
       page.on('pageerror',error=>errors.push(error.message));
@@ -75,10 +168,19 @@ const server=http.createServer(async(req,res)=>{
     assert(cloud.playlists.entryAddedAt.Mix['youtube:verify00002']>=200,'New memberships have a shared date');
     assert(cloud.activity.played.verify00002,'Played history belongs to the account');
     for (const page of pages) {
-      const order = await page.evaluate(async () => {
-        await loadPlaylistView((await libraryData()).playlists.find(row=>row.name==='Mix'));
-        return currentLibraryTracks.map(row=>row.id);
+      // Se inicia en la página y se lee con consultas cortas: las instantáneas simuladas de la nube evalúan en paralelo
+      // y una evaluación larga podía perder su promesa aunque la vista terminara bien.
+      await page.evaluate(() => {
+        window.testOrder = null;
+        libraryData().then(data => loadPlaylistView(data.playlists.find(row=>row.name==='Mix')))
+          .then(() => { window.testOrder = currentLibraryTracks.map(row=>row.id); },
+            error => { window.testOrder = {error: String(error)}; });
       });
+      let order = null;
+      for (const deadline = Date.now() + 10000; !order && Date.now() < deadline;) {
+        order = await page.evaluate(() => window.testOrder);
+        if (!order) await new Promise(resolve => setTimeout(resolve, 50));
+      }
       assert.deepEqual(order, ['verify00002','verify00001','verify00000']);
     }
     await first.evaluate(() => {
@@ -95,11 +197,112 @@ const server=http.createServer(async(req,res)=>{
     await second.waitForFunction(() => currentLibraryTracks[0]?.id === 'verify00002');
     // An open collection and active sort survive a metadata-only account update.
     await first.evaluate(async tracks=>{await storage.savePlaylist({id:'long',name:'Larga',tracks});await loadPlaylistView((await storage.getAllPlaylists()).find(row=>row.id==='long'));clearTimeout(cloudSaveTimer);},tracks);
-    await first.locator('#main-content').hover();await first.mouse.wheel(0,650);
-    await first.waitForFunction(()=>document.querySelector('.collection-controls')?.classList.contains('controls-hidden'));
-    await first.waitForTimeout(400);assert((await first.locator('.collection-controls').boundingBox()).height<2,'Controls stay collapsed after the layout settles');
+    const original = await first.evaluate(collectionGeometry);
+    await first.locator('#main-content').hover();
+    await first.mouse.wheel(0,650);
+    await waitForControls(first, true);
+    const collapsed = await first.evaluate(collectionGeometry);
+    assert.deepEqual([collapsed.height, collapsed.listOffset], [original.height, original.listOffset], 'Hiding controls leaves the list in place');
+    await first.screenshot({path:path.join(artifacts,'collection-collapsed-1180.png')});
+    const hiddenDuringReversals = await first.evaluate(async () => {
+      const main = document.getElementById('main-content');
+      const start = main.scrollTop;
+      const controls = main.querySelector('.collection-controls');
+      let hidden = true;
+      for (let step = 0; step < 12; step++) {
+        main.scrollTop = start - (step % 2 === 0 ? 56 : 0);
+        await new Promise(requestAnimationFrame);
+        hidden &&= controls.classList.contains('controls-hidden');
+      }
+      return hidden;
+    });
+    assert(hiddenDuringReversals,'Rapid reversals do not repeatedly reveal the controls');
     await first.mouse.wheel(0,-160);
-    await first.waitForFunction(()=>!document.querySelector('.collection-controls')?.classList.contains('controls-hidden'));
+    await waitForControls(first, false);
+    const restored = await first.evaluate(collectionGeometry);
+    assert(restored.scroll > 200 && Math.abs(restored.controlsTop) < 2,`Scrolling back reveals controls at the viewport edge (${JSON.stringify(restored)})`);
+    assert.equal(restored.listOffset, original.listOffset,'Revealing controls preserves the list offset');
+    await first.screenshot({path:path.join(artifacts,'collection-revealed-1180.png')});
+
+    await first.mouse.wheel(0,260);
+    await waitForControls(first, true);
+    await first.evaluate(() => document.querySelector('.library-actions > button:last-child').focus({preventScroll:true}));
+    await first.keyboard.press('Tab');
+    const search = first.getByRole('textbox', {name:'Buscar en tu música'});
+    assert(await search.evaluate(node => node === document.activeElement),'Tab reaches search while the controls are hidden');
+    await search.fill('Canción');
+    await first.mouse.wheel(0,260);
+    await waitForControls(first, false);
+    assert(await search.evaluate(node => node === document.activeElement),'Scrolling keeps an active search visible and focused');
+    await search.fill('');
+    const artist = first.getByRole('button',{name:'Filtrar por artista'});
+    await artist.click();
+    await first.getByRole('searchbox',{name:'Buscar artistas'}).fill('de prueba');
+    await first.mouse.wheel(0,260);
+    await waitForControls(first, false);
+    await first.keyboard.press('Escape');
+    assert(await artist.evaluate(node => node === document.activeElement),'Escape returns focus to the filter');
+
+    const sidebarToggle = first.locator('#sidebar-toggle-btn');
+    for (const collapsed of [true,false]) {
+      await sidebarToggle.click();
+      assert.equal(await first.locator('#app-sidebar').evaluate(node => node.classList.contains('collapsed')), collapsed);
+      const center = await sidebarToggle.evaluate(button => {
+        const rect=button.getBoundingClientRect(),icon=button.firstElementChild.getBoundingClientRect();
+        return [Math.abs(rect.x+rect.width/2-icon.x-icon.width/2),Math.abs(rect.y+rect.height/2-icon.y-icon.height/2)];
+      });
+      assert(center.every(delta => delta < 2),'The sidebar toggle icon is centered in both states');
+      await first.waitForFunction(isCollapsed => {
+        const button = document.querySelector('#sidebar-new-playlist-btn').getBoundingClientRect();
+        const icon = document.querySelector('#sidebar-new-playlist-btn img').getBoundingClientRect();
+        const verticallyCentered = Math.abs(button.y + button.height / 2 - icon.y - icon.height / 2) < 1;
+        if (!isCollapsed) return verticallyCentered && button.width > 44;
+        return verticallyCentered && Math.abs(button.width - 44) < 1 &&
+          Math.abs(button.x + button.width / 2 - icon.x - icon.width / 2) < 1;
+      }, collapsed);
+      if (collapsed) await first.screenshot({ path: path.join(artifacts, 'sidebar-plus-collapsed-1180.png') });
+    }
+    await first.setViewportSize({width:390,height:844});
+    await first.getByRole('button',{name:'Ordenar',exact:true}).click();
+    await first.getByRole('option',{name:'Título A–Z'}).waitFor({state:'visible'});
+    await first.keyboard.press('Escape');
+    assert(await sidebarToggle.isHidden(),'Narrow Web uses bottom navigation');
+    await first.screenshot({path:path.join(artifacts,'collection-narrow-390.png')});
+    await first.setViewportSize({width:1180,height:760});
+
+    const touchContext = await browser.newContext({viewport:{width:390,height:844},locale:'es-CL',hasTouch:true,isMobile:true,reducedMotion:'reduce',serviceWorkers:'block'});
+    const mobile = await touchContext.newPage();
+    mobile.setDefaultTimeout(8000);
+    mobile.on('pageerror',error=>errors.push(error.message));
+    await mobile.route('https://**/*',route=>route.abort());
+    await mobile.goto(`http://127.0.0.1:${server.address().port}/?verification=1`);
+    await mobile.waitForFunction(() => storage.db && typeof installCollectionControls === 'function');
+    await mobile.evaluate(async tracks => {
+      await Promise.all(tracks.map(track => storage.saveOfflineTrack({...track,folder:'Carpeta de prueba'},null,null)));
+      await loadLibraryView('songs');
+    }, tracks);
+    const client = await touchContext.newCDPSession(mobile);
+    await swipe(client,220,650,220);
+    await waitForControls(mobile, true);
+    assert.equal(await mobile.locator('.collection-controls-inner').evaluate(node=>getComputedStyle(node).transitionProperty),'none');
+    await swipe(client,220,260,520);
+    await waitForControls(mobile, false);
+    await mobile.waitForFunction(() => {
+      const position = document.getElementById('main-content').scrollTop;
+      const previous = window.testTouchScroll;
+      window.testTouchScroll = {position,frames:previous?.position === position ? previous.frames+1 : 0};
+      return window.testTouchScroll.frames >= 6;
+    });
+    await mobile.getByRole('button',{name:'Carpetas',exact:true}).tap();
+    await mobile.getByText('Carpeta de prueba',{exact:true}).tap();
+    await mobile.getByRole('heading',{name:'Carpeta de prueba'}).waitFor();
+    await swipe(client,220,650,220);
+    await waitForControls(mobile, true);
+    await swipe(client,220,260,520);
+    await waitForControls(mobile, false);
+    await mobile.screenshot({path:path.join(artifacts,'collection-folder-touch-390.png')});
+    await touchContext.close();
+
     await first.evaluate(()=>showToast('No se pudo reproducir. Revisa tu conexión.',{kind:'error',retry:()=>{window.retried=true;}}));
     assert.equal(await first.locator('.toast').getAttribute('role'),'alert');
     await first.getByRole('button',{name:'REINTENTAR',exact:true}).click();
@@ -130,6 +333,26 @@ const server=http.createServer(async(req,res)=>{
       await first.locator('.now-playing-cover-wrap').click();
       await first.waitForFunction(()=>!document.body.classList.contains('cover-zoom'));
     }
+    await first.evaluate(async ([first,second,third]) => {
+      const missing = {...second,thumbnail:'missing-playlist-art.png'};
+      await storage.savePlaylist({id:'later-art',name:'Portada posterior',tracks:[{...first,thumbnail:''},missing,third]});
+      await storage.savePlaylist({id:'default-art',name:'Portada genérica',tracks:[missing]});
+      clearTimeout(cloudSaveTimer);
+    }, tracks.slice(0,3));
+    const source = first.locator('#player-source');
+    await source.press('Enter');
+    const playlistSource = first.getByRole('listbox',{name:'Playlists'});
+    const laterArt = playlistSource.getByRole('option',{name:/Portada posterior/}).locator('img');
+    const defaultArt = playlistSource.getByRole('option',{name:/Portada genérica/}).locator('img');
+    await laterArt.scrollIntoViewIfNeeded();
+    await first.waitForFunction(node=>node.naturalWidth>0 && node.getAttribute('src')==='logo_complete.png',await laterArt.elementHandle());
+    await defaultArt.scrollIntoViewIfNeeded();
+    await first.waitForFunction(node=>node.naturalWidth>0 && node.getAttribute('src')==='icons/playlist.svg',await defaultArt.elementHandle());
+    await first.keyboard.press('End');
+    assert(await playlistSource.getByRole('option').last().evaluate(node=>document.activeElement===node),'Keyboard navigation reaches the last playlist');
+    await first.screenshot({path:path.join(artifacts,'collection-source-picker-390.png')});
+    await first.keyboard.press('Escape');
+    assert(await source.evaluate(node=>document.activeElement===node),'The source picker restores keyboard focus');
     await first.evaluate(()=>document.body.classList.remove('player-expanded'));
     await first.waitForFunction(()=>!document.documentElement.classList.contains('player-morph'));
     for(const viewport of [{width:1180,height:760},{width:390,height:844}]){
@@ -166,8 +389,33 @@ const server=http.createServer(async(req,res)=>{
     await first.screenshot({path:path.join(artifacts,'downloads-blocked-1180.png')});
     await first.setViewportSize({width:390,height:844});
     await first.screenshot({path:path.join(artifacts,'downloads-blocked-390.png')});
+
+    await first.setViewportSize({ width: 1180, height: 760 });
+    const homonyms = [1, 2, 3].map(index => ({
+      id: 'homonym000' + index, title: 'Mismo título', artist: 'Artista ' + index,
+      duration: 12, thumbnail: 'logo_complete.png'
+    }));
+    await first.evaluate(async tracks => {
+      await storage.saveOfflineTrack(tracks[0], new Blob(['synthetic'], { type: 'audio/wav' }), null);
+      await storage.savePlaylist({ id: 'homonyms', name: 'Coincidencias de título', tracks });
+      await loadPlaylistView((await storage.getAllPlaylists()).find(playlist => playlist.id === 'homonyms'));
+    }, homonyms);
+    const rows = first.locator('#library-content-list .row-item');
+    const downloaded = rows.locator('.row-download-state.downloaded:visible');
+    await downloaded.waitFor();
+    assert.equal(await rows.count(), 3);
+    assert.equal(await downloaded.evaluate(badge => badge.closest('.row-item').dataset.trackId), homonyms[0].id);
+    const closeNotice = first.locator('.notice-close:visible').first();
+    if (await closeNotice.isVisible()) await closeNotice.click();
+    await first.screenshot({ path: path.join(artifacts, 'downloads-homonyms-1180.png') });
+    await rows.filter({ has: first.locator('.row-download-state.downloaded:visible') }).locator('.more-btn').click();
+    await first.locator('#ctx-delete-device').click();
+    await first.locator('dialog.musicbox-dialog').getByRole('button', { name: 'Confirmar', exact: true }).click();
+    await downloaded.waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 3, 'Removing an online track’s local copy preserves the playlist');
     assert.deepEqual(errors,[]);console.log('OK: settings geometry, blocked web downloads, two account sessions, shared dates/preferences/activity, collection scroll, retry notices, MP4 + lyrics + zoom at three sizes');
   }catch(error){
+    if (!pages.length) throw error;
     await pages[0].screenshot({path:path.join(artifacts,'account-layout-failure.png')});
     console.log(await pages[0].evaluate(()=>Object.fromEntries(['.player-left','.now-playing-cover-wrap','#lyrics-drawer','.player-center'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,{x:r.x,y:r.y,w:r.width,h:r.height}];}))));
     throw error;

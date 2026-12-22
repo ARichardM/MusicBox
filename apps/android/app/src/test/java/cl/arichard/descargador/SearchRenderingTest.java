@@ -155,4 +155,23 @@ public class SearchRenderingTest {
         assertNull(holder.itemView.findViewById(R.id.thumbFrame));
         adapter.onViewRecycled(holder);
     }
+
+    @Test public void badgeFollowsTheVideoIdWhenTitlesAreIdentical() {
+        android.content.Context context = new android.view.ContextThemeWrapper(
+                org.robolectric.RuntimeEnvironment.getApplication(), R.style.Theme_MusicBox);
+        RecyclerView parent = new RecyclerView(context);
+        parent.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(context));
+        SearchResultAdapter adapter = new SearchResultAdapter(context, null);
+        adapter.setResults(java.util.Arrays.asList(
+                new SearchResult("track000001", "Fiesta", "Artista 1", 180, "", ""),
+                new SearchResult("track000002", "Fiesta", "Artista 2", 180, "", "")));
+        adapter.setDownloadedIds(java.util.Collections.singleton("track000001"));
+        RecyclerView.ViewHolder holder = adapter.createViewHolder(parent, adapter.getItemViewType(0));
+        android.view.View badge = holder.itemView.findViewById(R.id.imgDownloadedResult);
+
+        adapter.bindViewHolder(holder, 0);
+        assertEquals(android.view.View.VISIBLE, badge.getVisibility());
+        adapter.bindViewHolder(holder, 1);
+        assertEquals(android.view.View.GONE, badge.getVisibility());
+    }
 }

@@ -30,7 +30,6 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
     private final List<SearchResult> results = new ArrayList<>();
     private final OnResultClickListener listener;
     private final Set<String> downloadedIds = new HashSet<>();
-    private final Set<String> downloadedTitles = new HashSet<>();
     private static final String PROGRESS = "progress";
     private final Set<String> downloadingIds = new HashSet<>();
     private final java.util.Map<String, Float> downloadProgress = new java.util.HashMap<>();
@@ -60,15 +59,6 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
         if (downloadedIds.equals(ids == null ? java.util.Collections.emptySet() : ids)) return;
         downloadedIds.clear();
         if (ids != null) downloadedIds.addAll(ids);
-        notifyDataSetChanged();
-    }
-
-    public void setDownloadedTitles(Set<String> titles) {
-        Set<String> clean = new HashSet<>();
-        if (titles != null) for (String t : titles) if (t != null && !t.isEmpty()) clean.add(t);
-        if (downloadedTitles.equals(clean)) return;
-        downloadedTitles.clear();
-        downloadedTitles.addAll(clean);
         notifyDataSetChanged();
     }
 
@@ -110,14 +100,6 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
             justCompletedIds.add(id);
             notifyDataSetChanged();
         }
-    }
-
-    private String normalize(String value) {
-        if (value == null) return "";
-        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
-                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
-                .replaceAll("[^\\p{L}\\p{N}]", "")
-                .toLowerCase(java.util.Locale.ROOT);
     }
 
     public void setResults(List<SearchResult> newResults) {
@@ -230,8 +212,7 @@ public class SearchResultAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
             holder.btnMore.setVisibility(View.VISIBLE);
             if (holder.imgChevron != null) holder.imgChevron.setVisibility(View.GONE);
             boolean isDownloading = downloadingIds.contains(item.getId());
-            String normalizedTitle = normalize(item.getTitle());
-            boolean isDownloaded = downloadedIds.contains(item.getId()) || (!normalizedTitle.isEmpty() && downloadedTitles.contains(normalizedTitle));
+            boolean isDownloaded = downloadedIds.contains(item.getId());
 
             holder.imgDownloaded.animate().cancel();
             holder.imgDownloaded.setRotation(0f);

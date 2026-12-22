@@ -334,8 +334,12 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         setupSearchTab();
         setupHomeSkeleton();
         setupLibraryTab();
-        PlaylistManager.getInstance(this).setAutoDownloadListener((playlist, track) ->
-                runOnUiThread(() -> startDownload(track.getUrl(), track.getTitle(), playlist)));
+        PlaylistManager.getInstance(this).setAutoDownloadListener((playlist, track) -> runOnUiThread(() -> {
+            if (!missingDownloads(Collections.singletonList(track)).isEmpty()) {
+                autoAttempted.add(track.getId());
+                startDownload(track.getUrl(), track.getTitle(), playlist);
+            }
+        }));
         setupMiniPlayer();
         if (!testRuntime && requiresSignIn()) {
             cloudSync = new CloudSyncManager(this, () -> runOnUiThread(this::refreshCloudLibraryState));
@@ -370,6 +374,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     }
 
     @Override protected void onDestroy() {
+        if (collectionControlsAnimation != null) collectionControlsAnimation.cancel();
         if (cloudSync != null) cloudSync.stop();
         PlaylistManager.getInstance(this).setAutoDownloadListener(null);
         super.onDestroy();
@@ -1151,6 +1156,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private void populateForYou() {
         if (sectionForYou == null || layoutForYouCards == null || uiState == null) return;
         if (!initialUiSettled) return;
+        populateHomeMixes();
         // Lista solo cuando la carga ya empezó y terminó (con o sin resultados); antes de empezar aún no hay nada que mostrar.
         if ((uiState.forYouStarted || !loadsRecommendationsOnStart()) && !uiState.forYouLoading) markHomeReady(HOME_FOR_YOU);
         RecommendationEngine.Result result = withoutPlaylistSongs(uiState.forYou);
@@ -1197,6 +1203,160 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                     layoutForYouArtists.addView(buildArtistBubble(artist));
             }, delay);
         }
+    }
+
+    private List<SearchResult> unownedMixTracks(List<SearchResult> tracks) {
+        PlaylistManager manager = PlaylistManager.getInstance(this);
+        Set<String> ownedTitles = new HashSet<>();
+        for (Song song : manager.accountSongs(allSongs, false))
+            ownedTitles.add(cl.arichard.descargador.data.ClickStats.normalize(song.getTitle()));
+        List<SearchResult> fresh = new ArrayList<>();
+        for (SearchResult track : tracks) {
+            if (!manager.hasLocalCopy(track.getId()) && !manager.isInAnyPlaylist(track.getId())
+                    && !ownedTitles.contains(cl.arichard.descargador.data.ClickStats.normalize(track.getTitle()))) fresh.add(track);
+        }
+        return fresh;
+    }
+
+    private List<Song> mixSongs(List<SearchResult> tracks) {
+        List<Song> songs = new ArrayList<>();
+        for (SearchResult track : tracks) {
+            Song.rememberArt(track.getId(), track.getThumbnailUrl());
+            songs.add(new Song(0, track.getTitle(), track.getChannel(), "", track.getDurationSeconds() * 1000L,
+                    "youtube:" + track.getId(), "YouTube", 0));
+        }
+        return songs;
+    }
+
+    private void populateHomeMixes() {
+        LinearLayout host = findViewById(R.id.homeMixes);
+        if (host == null) return;
+        host.removeAllViews();
+        PlaylistManager manager = PlaylistManager.getInstance(this);
+        RecommendationEngine.Result result = uiState.forYou;
+        if (recommender != null) {
+            FirebaseUser user = cloudSync == null ? null : FirebaseAuth.getInstance().getCurrentUser();
+            String account = user == null ? "guest" : user.getUid();
+            long week = RecommendationEngine.mixWeek(System.currentTimeMillis());
+            List<SearchResult> pool = result == null ? Collections.emptyList() : unownedMixTracks(result.weeklyPool);
+            Set<String> heard = new HashSet<>();
+            for (Song song : SearchHistoryManager.getInstance(this).getRecentPlayedSongs())
+                heard.add(cl.arichard.descargador.data.ClickStats.normalize(song.getTitle()));
+            pool.removeIf(track -> heard.contains(cl.arichard.descargador.data.ClickStats.normalize(track.getTitle())));
+            List<SearchResult> saved = recommender.weeklyMix(account, pool, week);
+            List<SearchResult> weekly = unownedMixTracks(saved);
+            LinearLayout discovery = homeMixShelf(host, "Hecho para ti");
+            addHomeMixCard(discovery, "Tu mix semanal", "Descubrimientos nuevos cada lunes", mixSongs(weekly), () ->
+                    RecommendationEngine.mixWeek(System.currentTimeMillis()) == week
+                            ? mixSongs(unownedMixTracks(saved)) : Collections.emptyList());
+            if (result != null && !result.mixes.isEmpty()) {
+                LinearLayout quick = homeMixShelf(host, "Mixes rápidos");
+                for (RecommendationEngine.Mix mix : result.mixes) {
+                    List<Song> tracks = manager.preferLocalCopies(mixSongs(mix.tracks), allSongs);
+                    String title = cl.arichard.descargador.util.Tr.t("Mix de %1").replace("%1", mix.label());
+                    String description = mix.artist.isEmpty() ? "Canciones parecidas"
+                            : cl.arichard.descargador.util.Tr.t("%1 y artistas similares").replace("%1", mix.artist);
+                    addHomeMixCard(quick, title, description, tracks, () -> tracks);
+                }
+            }
+        }
+        SearchHistoryManager history = SearchHistoryManager.getInstance(this);
+        List<Song> candidates = manager.accountSongs(allSongs, false);
+        candidates.addAll(history.getRecentPlayedSongs());
+        List<Song> top = history.getTopPlayed(candidates, 30);
+        List<Song> favorites = manager.resolveSongs("Favoritos", allSongs);
+        LinearLayout familiar = homeMixShelf(host, "Vuelve a escuchar");
+        addHomeMixCard(familiar, "Tus más escuchadas", "Lo que más reproduces", top, () -> top);
+        addHomeMixCard(familiar, "Favoritos", "Las canciones que marcaste", favorites, () -> manager.resolveSongs("Favoritos", allSongs));
+        host.setVisibility(host.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private LinearLayout homeMixShelf(LinearLayout host, String title) {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setPadding(0, 0, 0, dp(14));
+        TextView label = new TextView(this);
+        label.setText(cl.arichard.descargador.util.Tr.t(title));
+        label.setTextColor(AccentColors.getColor(this, R.color.text_primary));
+        label.setTextSize(17);
+        label.setTypeface(null, android.graphics.Typeface.BOLD);
+        label.setAccessibilityHeading(true);
+        section.addView(label);
+        android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setTag(section);
+        scroll.addView(row);
+        section.addView(scroll);
+        section.setVisibility(View.GONE);
+        host.addView(section);
+        return row;
+    }
+
+    private void addHomeMixCard(LinearLayout row, String title, String description, List<Song> preview,
+                                java.util.function.Supplier<List<Song>> queueProvider) {
+        if (preview.isEmpty()) return;
+        ((View) row.getTag()).setVisibility(View.VISIBLE);
+        String name = cl.arichard.descargador.util.Tr.t(title);
+        String count = preview.size() + cl.arichard.descargador.util.Tr.t(preview.size() == 1 ? " canción" : " canciones");
+        int cover = dp(150);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setTag("homeMixCard");
+        card.setContentDescription(name + ", " + count);
+        FrameLayout art = new FrameLayout(this);
+        cl.arichard.descargador.util.CoverCollageView collage = new cl.arichard.descargador.util.CoverCollageView(this, null);
+        collage.setSongs(preview.subList(0, Math.min(preview.size(), 12)));
+        collage.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        art.addView(collage, new FrameLayout.LayoutParams(cover, cover));
+        ImageView play = new ImageView(this);
+        play.setImageResource(R.drawable.ic_play_arrow);
+        play.setColorFilter(0xFFFFFFFF);
+        play.setPadding(dp(8), dp(8), dp(8), dp(8));
+        android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+        circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        circle.setColor(AccentColors.getColor(this, R.color.accent));
+        play.setBackground(circle);
+        play.setElevation(dp(3));
+        FrameLayout.LayoutParams playSize = new FrameLayout.LayoutParams(dp(36), dp(36), android.view.Gravity.END | android.view.Gravity.BOTTOM);
+        playSize.setMargins(0, 0, dp(8), dp(8));
+        art.addView(play, playSize);
+        card.addView(art, new LinearLayout.LayoutParams(cover, cover));
+        TextView label = new TextView(this);
+        label.setText(name);
+        label.setTextColor(AccentColors.getColor(this, R.color.text_primary));
+        label.setTextSize(14);
+        label.setTypeface(null, android.graphics.Typeface.BOLD);
+        label.setSingleLine(true);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        label.setPadding(0, dp(8), 0, dp(2));
+        card.addView(label, new LinearLayout.LayoutParams(cover, -2));
+        TextView details = new TextView(this);
+        String about = description == null || description.isEmpty() ? "" : cl.arichard.descargador.util.Tr.t(description);
+        details.setText(about.isEmpty() ? count : about + " · " + count);
+        details.setTextColor(AccentColors.getColor(this, R.color.text_secondary));
+        details.setTextSize(12);
+        details.setMaxLines(2);
+        details.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(details, new LinearLayout.LayoutParams(cover, -2));
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        card.setForeground(getDrawable(ripple.resourceId));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(cover, -2);
+        size.setMargins(0, dp(10), dp(14), 0);
+        row.addView(card, size);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> {
+            List<Song> queue = queueProvider.get();
+            if (queue.isEmpty()) { populateHomeMixes(); return; }
+            cl.arichard.descargador.data.DeviceConnectManager connect = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+            if (connect.isControllingRemote()) connect.playSong(queue.get(0), queue, "search", name);
+            else {
+                PlayerManager.getInstance().setPlaybackSource("search", name);
+                PlayerManager.getInstance().playSong(queue.get(0), queue);
+            }
+            startActivity(new Intent(this, NowPlayingActivity.class));
+        });
     }
 
     /** Foto circular y nombre; al tocar abre la discografía del artista, no una búsqueda genérica. */
@@ -1906,10 +2066,11 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                 songAdapter.setDownloadProgress(id, ringProgress);
             } else if (finishedDownloadJobs.add(job.id)) {
                 boolean success = job.status == cl.arichard.descargador.download.DownloadJob.Status.DONE;
+                boolean hasFile = success && PlaylistManager.getInstance(this).hasLocalCopy(id);
                 searchResultAdapter.removeDownloadingId(id);
-                songAdapter.setDownloadFinished(id, success);
+                songAdapter.setDownloadFinished(id, hasFile);
                 if (success) {
-                    searchResultAdapter.markDownloadCompleted(id);
+                    if (hasFile) searchResultAdapter.markDownloadCompleted(id);
                     uiState.completedDownloads++;
                     completed = true;
                 } else if (!job.error.isEmpty()) {
@@ -1932,23 +2093,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
     private void refreshDownloadedBadges() {
         if (searchResultAdapter == null) return;
-        PlaylistManager pm = PlaylistManager.getInstance(this);
-        Set<String> ids = new HashSet<>();
-        for (Song song : allSongs) {
-            if (!song.isOnline() && song.getPath() != null && new File(song.getPath()).exists()) {
-                String id = pm.videoIdFor(song.getPath());
-                if (id != null && !id.isEmpty()) ids.add(id);
-            }
-        }
-        searchResultAdapter.setDownloadedIds(ids);
-        Set<String> titles = new HashSet<>();
-        for (Song song : allSongs) {
-            if (!song.isOnline() && song.getPath() != null && new File(song.getPath()).exists()) {
-                String key = titleKey(song.getTitle());
-                if (!key.isEmpty()) titles.add(key);
-            }
-        }
-        searchResultAdapter.setDownloadedTitles(titles);
+        searchResultAdapter.setDownloadedIds(PlaylistManager.getInstance(this).downloadedVideoIds());
     }
 
     private void showAddOnlineToPlaylistDialog(SearchResult result) {
@@ -2154,25 +2299,34 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         btnLibraryMore.setOnClickListener(v -> showLibraryMoreMenu(btnLibraryMore));
         recyclerLibrary.addOnScrollListener(new RecyclerView.OnScrollListener() {
             private int travel;
+            private boolean userScroll;
+
             @Override public void onScrolled(RecyclerView view, int dx, int dy) {
-                if (!isViewingSubList) { setCollectionControlsHidden(false); return; }
-                // Resizing the header also moves the list; it is not a new scroll gesture.
-                if (dy == 0 || view.getScrollState() == RecyclerView.SCROLL_STATE_IDLE
-                        || android.os.SystemClock.uptimeMillis() < collectionControlsSettledAt) return;
-                if (dy < 0 && !view.canScrollVertically(-1)) { setCollectionControlsHidden(false); travel=0; return; }
-                androidx.core.view.WindowInsetsCompat insets=androidx.core.view.ViewCompat.getRootWindowInsets(view);
-                if (insets != null && insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())) {
-                    inputSearchLibrary.clearFocus();
-                    androidx.core.view.WindowInsetsControllerCompat keyboard=androidx.core.view.ViewCompat.getWindowInsetsController(view);
-                    if(keyboard!=null)keyboard.hide(androidx.core.view.WindowInsetsCompat.Type.ime());
+                // RecyclerView emite (0, 0) cuando el nuevo alto cambia las filas visibles.
+                if (!isViewingSubList || changingLibrary || !userScroll || dy == 0) return;
+                // Al plegar o desplegar los controles la lista se desplaza su alto: no es un gesto nuevo.
+                if (android.os.SystemClock.uptimeMillis() < collectionControlsSettledAt) { travel = 0; return; }
+                android.view.accessibility.AccessibilityManager accessibility =
+                        getSystemService(android.view.accessibility.AccessibilityManager.class);
+                if (accessibility != null && accessibility.isTouchExplorationEnabled()) {
+                    setCollectionControlsHidden(false, false);
+                    return;
                 }
-                if (travel * dy < 0) travel=0;travel+=dy;
-                int threshold=Math.round(24*getResources().getDisplayMetrics().density);
-                if (travel>threshold) { setCollectionControlsHidden(true); travel=0; }
-                else if (travel< -threshold) { setCollectionControlsHidden(false); travel=0; }
+                if (Integer.signum(travel) != Integer.signum(dy)) travel = 0;
+                travel += dy;
+                if (Math.abs(travel) >= dp(24) || (dy < 0 && !view.canScrollVertically(-1))) {
+                    setCollectionControlsHidden(dy > 0, true);
+                    travel = 0;
+                }
             }
+
             @Override public void onScrollStateChanged(RecyclerView view, int state) {
-                if (state == RecyclerView.SCROLL_STATE_IDLE) saveLibraryPosition();
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING) userScroll = true;
+                if (state != RecyclerView.SCROLL_STATE_SETTLING) travel = 0;
+                if (state == RecyclerView.SCROLL_STATE_IDLE) {
+                    userScroll = false;
+                    saveLibraryPosition();
+                }
             }
         });
         btnBackLibrary.setOnClickListener(v -> setLibraryMode(currentLibraryMode));
@@ -2349,7 +2503,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         }
         btnNewPlaylist.setVisibility(currentLibraryMode == 3 && !isViewingSubList ? View.VISIBLE : View.GONE);
         findViewById(R.id.layoutLibraryModeChips).setVisibility(isViewingSubList ? View.GONE : View.VISIBLE);
-        if (!isViewingSubList) setCollectionControlsHidden(false);
+        if (changingLibrary) setCollectionControlsHidden(false, false);
         if (layoutLibraryTools != null) layoutLibraryTools.setVisibility(currentLibraryMode == 0 || isViewingSubList ? View.VISIBLE : View.GONE);
         if (switchLibraryAutoDownload != null) {
             boolean canAutoDl = isViewingSubList && currentLibraryMode == 3;
@@ -2821,29 +2975,36 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     }
 
     private boolean collectionControlsHidden;
-    private long collectionControlsSettledAt;
     private android.animation.ValueAnimator collectionControlsAnimation;
-    private void setCollectionControlsHidden(boolean hidden) {
-        View controls=findViewById(R.id.collectionControls);
-        if (controls == null || hidden == collectionControlsHidden) return;
-        collectionControlsHidden=hidden;
-        collectionControlsSettledAt=android.os.SystemClock.uptimeMillis()+280;
+    private long collectionControlsSettledAt;
+    private void setCollectionControlsHidden(boolean hidden, boolean animate) {
+        cl.arichard.descargador.util.CollectionControlsLayout controls = findViewById(R.id.collectionControls);
+        if (controls == null || (animate && hidden == collectionControlsHidden)) return;
+        collectionControlsHidden = hidden;
         if (collectionControlsAnimation != null) collectionControlsAnimation.cancel();
-        int from=controls.getHeight();
-        controls.measure(View.MeasureSpec.makeMeasureSpec(controls.getWidth(), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int natural=controls.getMeasuredHeight(), to=hidden?0:natural;
-        collectionControlsAnimation=android.animation.ValueAnimator.ofInt(from,to);
-        collectionControlsAnimation.setDuration(230);
+        float target = hidden ? 0f : 1f;
+        collectionControlsSettledAt = android.os.SystemClock.uptimeMillis()
+                + (animate ? Math.round(230 * Math.abs(controls.getReveal() - target)) : 0) + 120;
+        if (hidden && inputSearchLibrary.hasFocus()) {
+            inputSearchLibrary.clearFocus();
+            androidx.core.view.WindowInsetsControllerCompat keyboard =
+                    androidx.core.view.ViewCompat.getWindowInsetsController(controls);
+            if (keyboard != null) keyboard.hide(androidx.core.view.WindowInsetsCompat.Type.ime());
+        }
+        if (!animate || controls.getReveal() == target) {
+            controls.setReveal(target);
+            controls.setControlsInteractive(!hidden);
+            return;
+        }
+        controls.setControlsInteractive(false);
+        collectionControlsAnimation = android.animation.ValueAnimator.ofFloat(controls.getReveal(), target);
+        collectionControlsAnimation.setDuration(Math.round(230 * Math.abs(controls.getReveal() - target)));
         collectionControlsAnimation.setInterpolator(new android.view.animation.DecelerateInterpolator());
-        controls.setImportantForAccessibility(hidden?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS:View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        collectionControlsAnimation.addUpdateListener(animation->{
-            int value=(Integer)animation.getAnimatedValue();
-            android.view.ViewGroup.LayoutParams params=controls.getLayoutParams();params.height=value;controls.setLayoutParams(params);
-            controls.setAlpha(natural>0?Math.min(1f,value/(float)natural):1f);
-            controls.setTranslationY(-Math.round(12*getResources().getDisplayMetrics().density)*(1-controls.getAlpha()));
-        });
-        collectionControlsAnimation.addListener(new android.animation.AnimatorListenerAdapter(){
-            @Override public void onAnimationEnd(android.animation.Animator animation){if(!collectionControlsHidden){android.view.ViewGroup.LayoutParams params=controls.getLayoutParams();params.height=-2;controls.setLayoutParams(params);}}
+        collectionControlsAnimation.addUpdateListener(animation -> controls.setReveal((Float) animation.getAnimatedValue()));
+        collectionControlsAnimation.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                if (controls.getReveal() == 1f && !collectionControlsHidden) controls.setControlsInteractive(true);
+            }
         });
         collectionControlsAnimation.start();
     }
@@ -3078,6 +3239,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         }
         LIBRARY_IO.execute(() -> {
             List<Song> songs = MusicScanner.scanAllMusic(this);
+            PlaylistManager.getInstance(getApplicationContext()).linkLocalSongs(songs);
             runOnUiThread(() -> {
                 libraryScanRunning = false;
                 if (request != scanGeneration || isFinishing() || isDestroyed()) return;
@@ -3093,7 +3255,6 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
                 reconcileAutoDownloads();
                 List<Song> migrationSnapshot = new ArrayList<>(allSongs);
                 LIBRARY_IO.execute(() -> {
-                    PlaylistManager.getInstance(getApplicationContext()).linkLocalSongs(migrationSnapshot);
                     cl.arichard.descargador.data.ClickStats.getInstance(getApplicationContext())
                             .migrateLegacy(SearchHistoryManager.getInstance(getApplicationContext()), migrationSnapshot);
                 });
@@ -3109,50 +3270,33 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private void refreshCloudLibraryState() {
         if (isFinishing() || isDestroyed() || !libraryReady) return;
         PlaylistManager playlists = PlaylistManager.getInstance(this);
-        if (playlists.hasLegacyFileEntries()) {
-            List<Song> snapshot = new ArrayList<>(allSongs);
-            LIBRARY_IO.execute(() -> playlists.linkLocalSongs(snapshot));
-        }
+        List<Song> snapshot = new ArrayList<>(allSongs);
+        LIBRARY_IO.execute(() -> {
+            playlists.linkLocalSongs(snapshot);
+            runOnUiThread(this::renderCloudLibraryState);
+        });
+    }
+
+    private void renderCloudLibraryState() {
+        if (isFinishing() || isDestroyed() || !libraryReady) return;
         saveLibraryPosition();
         rebuildLibraryContent();
         restoreLibraryPosition();
+        refreshDownloadedBadges();
         refreshDiscoveryContent();
         reconcileAutoDownloads();
         // Tras iniciar sesión, la primera sincronización trae playlists e historial: las recomendaciones se calculan con eso.
         if (uiState != null && uiState.forYouStarted && !uiState.forYouAfterSync) { uiState.forYouAfterSync = true; refreshForYou(true); }
     }
 
-    private static String titleKey(String title) {
-        if (title == null) return "";
-        return java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD)
-                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
-                .replaceAll("[^\\p{L}\\p{N}]", "")
-                .toLowerCase(java.util.Locale.ROOT);
-    }
-
     /** Tracks that are neither saved on this device nor being fetched right now. */
     private List<SearchResult> missingDownloads(Iterable<SearchResult> candidates) {
-        SharedPreferences saved = getSharedPreferences("downloaded_videos", MODE_PRIVATE);
-        Set<String> localTitles = new HashSet<>();
-        for (Song song : allSongs) {
-            if (!song.isOnline() && song.getPath() != null && new File(song.getPath()).exists()) {
-                String key = titleKey(song.getTitle());
-                if (!key.isEmpty()) localTitles.add(key);
-            }
-        }
-        PlaylistManager pm = PlaylistManager.getInstance(this);
+        Set<String> downloaded = PlaylistManager.getInstance(this).downloadedVideoIds();
+        Set<String> seen = new HashSet<>();
         List<SearchResult> missing = new ArrayList<>();
         for (SearchResult track : candidates) {
-            if (pm.hasLocalCopy(track.getId())) continue;
-            String key = titleKey(track.getTitle());
-            if (!key.isEmpty() && localTitles.contains(key)) {
-                // The file is already here (for example from an older version): remember it instead of downloading it again.
-                saved.edit().putBoolean(track.getId(), true).apply();
-                continue;
-            }
-            // Limpiar posibles falsos positivos antiguos en downloaded_videos si el archivo ya no existe.
-            if (saved.getBoolean(track.getId(), false)) saved.edit().remove(track.getId()).apply();
-            if (!activeDownloadingVideoIds.contains(track.getId())) missing.add(track);
+            String id = track.getId();
+            if (!downloaded.contains(id) && !activeDownloadingVideoIds.contains(id) && seen.add(id)) missing.add(track);
         }
         return missing;
     }

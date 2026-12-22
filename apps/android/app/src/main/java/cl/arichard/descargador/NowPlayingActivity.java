@@ -373,12 +373,18 @@ public class NowPlayingActivity extends AppearanceActivity implements PlayerMana
         float t = Math.max(0f, Math.min(1f, progress));
         androidx.cardview.widget.CardView frame = isMp3Mode ? (androidx.cardview.widget.CardView) discContainer : videoCardView;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) frame.getLayoutParams();
-        lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
-        lp.leftMargin = Math.round(left0 + (left1 - left0) * t);
-        lp.topMargin = Math.round(top0 + (top1 - top0) * t);
-        lp.width = Math.round(width0 + (width1 - width0) * t);
-        lp.height = Math.round(height0 + (height1 - height0) * t);
-        frame.setLayoutParams(lp);
+        int gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+        int left = Math.round(left0 + (left1 - left0) * t), top = Math.round(top0 + (top1 - top0) * t);
+        int width = Math.round(width0 + (width1 - width0) * t), height = Math.round(height0 + (height1 - height0) * t);
+        // Se llama desde el listener de diseño del área: reaplicar los mismos parámetros pediría otro diseño en cada cuadro.
+        if (lp.gravity != gravity || lp.leftMargin != left || lp.topMargin != top || lp.width != width || lp.height != height) {
+            lp.gravity = gravity;
+            lp.leftMargin = left;
+            lp.topMargin = top;
+            lp.width = width;
+            lp.height = height;
+            frame.setLayoutParams(lp);
+        }
         // Un video que no llena el ancho (p. ej. cuadrado) conserva las esquinas redondeadas en reposo.
         float radius0 = isMp3Mode ? dp(26) : width0 >= areaWidth + 2 * pad - 2 ? 0f : dp(20);
         frame.setRadius(radius0 * (1f - t));

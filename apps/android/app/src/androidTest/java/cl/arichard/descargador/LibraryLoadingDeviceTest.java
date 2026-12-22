@@ -62,7 +62,12 @@ public class LibraryLoadingDeviceTest {
         assertFalse("Device fixtures must be available", first.isEmpty());
         assertEquals(first.size(), second.size());
         for (int i = 0; i < first.size(); i++) assertEquals(first.get(i).toJson().toString(), second.get(i).toJson().toString());
-        assertTrue(context.getSharedPreferences("music_metadata_v1", 0).getAll().size() >= 9);
+        // La caché guarda los archivos de la carpeta propia de la app: todos deben quedar en ella, sean cuantos sean.
+        java.util.Set<String> cached = context.getSharedPreferences("music_metadata_v1", 0).getAll().keySet();
+        String appMusic = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC).getPath();
+        int own = 0;
+        for (Song song : first) if (song.getPath().startsWith(appMusic)) { own++; assertTrue("Cached: " + song.getPath(), cached.contains(song.getPath())); }
+        assertTrue("Verification fixtures live in the app folder", own > 0);
         android.util.Log.i("MusicBoxLoadingTest", "songs=" + first.size() + " coldMs=" + cold + " cachedMs=" + warm);
     }
     @Test public void timeoutNoticeDoesNotExposeExtractorWarnings() throws Exception {
