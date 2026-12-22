@@ -56,8 +56,18 @@ jobs:
           $env:PYTHONPATH = (Resolve-Path "apps/desktop").Path
           $env:PYTHONIOENCODING = "utf-8"
           $env:QT_QPA_PLATFORM = "offscreen"
-          python -m unittest discover -s tests/desktop
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests/desktop 2>&1 | Tee-Object -FilePath desktop-tests.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $lines = Get-Content desktop-tests.log
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match '^(FAIL|ERROR): ') {
+                $tail = ($lines[$i..([Math]::Min($i + 40, $lines.Count - 1))] | Where-Object { $_ -match '(Error|assert|File ".*tests)' } | Select-Object -Last 4) -join ' | '
+                Write-Output "::error::$($lines[$i]) :: $tail"
+              }
+            }
+            exit $code
+          }
       - name: Compilar ejecutable
         run: pyinstaller --noconfirm --clean packaging/windows/musicbox.spec
       - name: Probar ejecutable
