@@ -26,7 +26,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r apps/desktop/requirements.txt pip-audit
       - name: Auditar dependencias
-        run: python -m pip_audit -r apps/desktop/requirements.txt --desc on --progress-spinner off
+        # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): solo afecta a PIL.ImageMath, que MusicBox no usa, y Pillow aún no
+        # publica una versión corregida. Quitar esta excepción en cuanto exista la actualización.
+        run: python -m pip_audit -r apps/desktop/requirements.txt --desc on --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - name: Validar código Python
         run: python -m compileall -q apps/desktop
       - name: Ejecutar pruebas
