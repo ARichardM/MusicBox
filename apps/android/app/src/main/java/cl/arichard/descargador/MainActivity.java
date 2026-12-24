@@ -121,6 +121,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private TextView txtForYouSubtitle, txtForYouEmpty;
     private RecommendationEngine recommender;
     private String lastForYou;
+    private String lastHomeMixesSignature;
 
     private View searchLoading;
     private RecyclerView recyclerSearchResults;
@@ -1231,32 +1232,28 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
     private void populateHomeMixes() {
         LinearLayout host = findViewById(R.id.homeMixes);
         if (host == null) return;
-        host.removeAllViews();
         PlaylistManager manager = PlaylistManager.getInstance(this);
         RecommendationEngine.Result result = uiState.forYou;
+        List<Song> weeklySongs = Collections.emptyList();
+        final List<SearchResult>[] savedWeeklyHolder = new List[]{Collections.emptyList()};
+        final long week = RecommendationEngine.mixWeek(System.currentTimeMillis());
+        List<RecommendationEngine.Mix> quickMixes = Collections.emptyList();
+        List<List<Song>> quickSongLists = new ArrayList<>();
         if (recommender != null) {
             FirebaseUser user = cloudSync == null ? null : FirebaseAuth.getInstance().getCurrentUser();
             String account = user == null ? "guest" : user.getUid();
-            long week = RecommendationEngine.mixWeek(System.currentTimeMillis());
             List<SearchResult> pool = result == null ? Collections.emptyList() : unownedMixTracks(result.weeklyPool);
             Set<String> heard = new HashSet<>();
             for (Song song : SearchHistoryManager.getInstance(this).getRecentPlayedSongs())
                 heard.add(cl.arichard.descargador.data.ClickStats.normalize(song.getTitle()));
             pool.removeIf(track -> heard.contains(cl.arichard.descargador.data.ClickStats.normalize(track.getTitle())));
             List<SearchResult> saved = recommender.weeklyMix(account, pool, week);
-            List<SearchResult> weekly = unownedMixTracks(saved);
-            LinearLayout discovery = homeMixShelf(host, "Hecho para ti");
-            addHomeMixCard(discovery, "Tu mix semanal", "Descubrimientos nuevos cada lunes", mixSongs(weekly), () ->
-                    RecommendationEngine.mixWeek(System.currentTimeMillis()) == week
-                            ? mixSongs(unownedMixTracks(saved)) : Collections.emptyList());
+            savedWeeklyHolder[0] = saved;
+            weeklySongs = mixSongs(unownedMixTracks(saved));
             if (result != null && !result.mixes.isEmpty()) {
-                LinearLayout quick = homeMixShelf(host, "Mixes rápidos");
-                for (RecommendationEngine.Mix mix : result.mixes) {
-                    List<Song> tracks = manager.preferLocalCopies(mixSongs(mix.tracks), allSongs);
-                    String title = cl.arichard.descargador.util.Tr.t("Mix de %1").replace("%1", mix.label());
-                    String description = mix.artist.isEmpty() ? "Canciones parecidas"
-                            : cl.arichard.descargador.util.Tr.t("%1 y artistas similares").replace("%1", mix.artist);
-                    addHomeMixCard(quick, title, description, tracks, () -> tracks);
+                quickMixes = result.mixes;
+                for (RecommendationEngine.Mix mix : quickMixes) {
+                    quickSongLists.add(manager.preferLocalCopies(mixSongs(mix.tracks), allSongs));
                 }
             }
         }
@@ -1265,9 +1262,43 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         candidates.addAll(history.getRecentPlayedSongs());
         List<Song> top = history.getTopPlayed(candidates, 30);
         List<Song> favorites = manager.resolveSongs("Favoritos", allSongs);
+
+        // Evita destruir y recrear las tarjetas al cambiar de pestaña si el contenido no cambió (cero parpadeo).
+        StringBuilder sig = new StringBuilder();
+        sig.append("W:").append(weeklySongs.size()).append(':').append(weeklySongs.isEmpty() ? "" : weeklySongs.get(0).getPath());
+        for (int i = 0; i < quickMixes.size(); i++) {
+            List<Song> tracks = quickSongLists.get(i);
+            sig.append("|Q:").append(quickMixes.get(i).label()).append(':').append(tracks.size()).append(':')
+                    .append(tracks.isEmpty() ? "" : tracks.get(0).getPath());
+        }
+        sig.append("|T:").append(top.size()).append(':').append(top.isEmpty() ? "" : top.get(0).getPath());
+        sig.append("|F:").append(favorites.size()).append(':').append(favorites.isEmpty() ? "" : favorites.get(0).getPath());
+        String signature = sig.toString();
+        if (signature.equals(lastHomeMixesSignature) && host.getChildCount() > 0) return;
+        lastHomeMixesSignature = signature;
+
+        host.removeAllViews();
+        if (recommender != null) {
+            LinearLayout discovery = homeMixShelf(host, "Hecho para ti");
+            addHomeMixCard(discovery, "weekly", "Hecho para ti", "Tu mix semanal", "Descubrimientos nuevos cada lunes",
+                    true, weeklySongs, () -> RecommendationEngine.mixWeek(System.currentTimeMillis()) == week
+                            ? mixSongs(unownedMixTracks(savedWeeklyHolder[0])) : Collections.emptyList());
+            if (!quickMixes.isEmpty()) {
+                LinearLayout quick = homeMixShelf(host, "Mixes rápidos");
+                for (int i = 0; i < quickMixes.size(); i++) {
+                    RecommendationEngine.Mix mix = quickMixes.get(i);
+                    List<Song> tracks = quickSongLists.get(i);
+                    String title = cl.arichard.descargador.util.Tr.t("Mix de %1").replace("%1", mix.label());
+                    String description = mix.artist.isEmpty() ? "Canciones parecidas"
+                            : cl.arichard.descargador.util.Tr.t("%1 y artistas similares").replace("%1", mix.artist);
+                    addHomeMixCard(quick, "quick:" + mix.label(), "Mixes rápidos", title, description, true, tracks, () -> tracks);
+                }
+            }
+        }
         LinearLayout familiar = homeMixShelf(host, "Vuelve a escuchar");
-        addHomeMixCard(familiar, "Tus más escuchadas", "Lo que más reproduces", top, () -> top);
-        addHomeMixCard(familiar, "Favoritos", "Las canciones que marcaste", favorites, () -> manager.resolveSongs("Favoritos", allSongs));
+        addHomeMixCard(familiar, "most-played", "Vuelve a escuchar", "Tus más escuchadas", "Lo que más reproduces", true, top, () -> top);
+        addHomeMixCard(familiar, "favorites", "Vuelve a escuchar", "Favoritos", "Las canciones que marcaste", false, favorites,
+                () -> manager.resolveSongs("Favoritos", allSongs));
         host.setVisibility(host.getChildCount() == 0 ? View.GONE : View.VISIBLE);
     }
 
@@ -1293,11 +1324,13 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         return row;
     }
 
-    private void addHomeMixCard(LinearLayout row, String title, String description, List<Song> preview,
+    private void addHomeMixCard(LinearLayout row, String key, String eyebrow, String title, String description,
+                                boolean canSave, List<Song> preview,
                                 java.util.function.Supplier<List<Song>> queueProvider) {
         if (preview.isEmpty()) return;
         ((View) row.getTag()).setVisibility(View.VISIBLE);
         String name = cl.arichard.descargador.util.Tr.t(title);
+        String sectionLabel = cl.arichard.descargador.util.Tr.t(eyebrow);
         String count = preview.size() + cl.arichard.descargador.util.Tr.t(preview.size() == 1 ? " canción" : " canciones");
         int cover = dp(150);
         LinearLayout card = new LinearLayout(this);
@@ -1310,6 +1343,8 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         collage.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         art.addView(collage, new FrameLayout.LayoutParams(cover, cover));
         ImageView play = new ImageView(this);
+        play.setTag("homeMixPlay");
+        play.setContentDescription(cl.arichard.descargador.util.Tr.t("Reproducir") + " " + name);
         play.setImageResource(R.drawable.ic_play_arrow);
         play.setColorFilter(0xFFFFFFFF);
         play.setPadding(dp(8), dp(8), dp(8), dp(8));
@@ -1346,16 +1381,21 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         size.setMargins(0, dp(10), dp(14), 0);
         row.addView(card, size);
         card.setFocusable(true);
-        card.setOnClickListener(v -> {
+        play.setOnClickListener(v -> {
             List<Song> queue = queueProvider.get();
-            if (queue.isEmpty()) { populateHomeMixes(); return; }
+            if (queue.isEmpty()) { lastHomeMixesSignature = null; populateHomeMixes(); return; }
             cl.arichard.descargador.data.DeviceConnectManager connect = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
-            if (connect.isControllingRemote()) connect.playSong(queue.get(0), queue, "search", name);
+            if (connect.isControllingRemote()) connect.playSong(queue.get(0), queue, "playlist", name);
             else {
-                PlayerManager.getInstance().setPlaybackSource("search", name);
+                PlayerManager.getInstance().setPlaybackSource("playlist", name);
                 PlayerManager.getInstance().playSong(queue.get(0), queue);
             }
             startActivity(new Intent(this, NowPlayingActivity.class));
+        });
+        card.setOnClickListener(v -> {
+            List<Song> queue = queueProvider.get();
+            if (queue.isEmpty()) { lastHomeMixesSignature = null; populateHomeMixes(); return; }
+            ArtistActivity.openMix(this, new ArtistActivity.MixPayload(key, sectionLabel, name, about, canSave, queue));
         });
     }
 
@@ -1746,14 +1786,16 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
     private void renderRecentPlays(List<Song> recents) {
         markHomeReady(HOME_RECENTS);
-        final int generation = recentPlaysGeneration;
+        List<Song> visible = recents.size() > 8 ? recents.subList(0, 8) : recents;
         StringBuilder signature = new StringBuilder();
-        for (Song song : recents) signature.append(song.getPath()).append(song.getTitle());
+        for (Song song : visible) signature.append(song.getPath()).append('\u0001').append(song.getTitle()).append('\u0002');
+        int expectedRows = (visible.size() + 1) / 2;
         if (signature.toString().equals(lastRecentPlays)
-                && layoutRecentPlaysCards.getChildCount() == recents.size()) return;
+                && layoutRecentPlaysCards.getChildCount() == expectedRows) return;
         lastRecentPlays = signature.toString();
-        if (recents.isEmpty()) {
+        if (visible.isEmpty()) {
             sectionRecentPlays.setVisibility(View.GONE);
+            layoutRecentPlaysCards.removeAllViews();
             return;
         }
         sectionRecentPlays.setVisibility(View.VISIBLE);
@@ -1761,65 +1803,107 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
 
         int textColor = AccentColors.getColor(this, R.color.text_primary);
         int subColor = AccentColors.getColor(this, R.color.text_secondary);
+        int cardBg = AccentColors.getColor(this, R.color.bg_card);
+        int accent = AccentColors.getColor(this, R.color.accent);
+        int gap = dp(10);
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        int artSize = Math.max(dp(112), (screenWidth - dp(40) - gap - dp(32)) / 2);
 
-        for (int i = 0; i < recents.size(); i++) {
-            Song s = recents.get(i);
-            layoutRecentPlaysCards.postDelayed(() -> {
-            if (generation != recentPlaysGeneration || isFinishing() || isDestroyed()) return;
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(260, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 0, 24, 0);
-            card.setLayoutParams(lp);
+        for (int i = 0; i < visible.size(); i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) rowLp.topMargin = gap;
+            row.setLayoutParams(rowLp);
 
-            androidx.cardview.widget.CardView cv = new androidx.cardview.widget.CardView(this);
-            cv.setRadius(24f);
-            cv.setCardElevation(4f);
-            LinearLayout.LayoutParams cvLp = new LinearLayout.LayoutParams(240, 240);
-            cv.setLayoutParams(cvLp);
-
-            ImageView iv = new ImageView(this);
-            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            cv.addView(iv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            CoverArtLoader.getInstance().loadSongCover(s.getCoverPath(), iv);
-
-            TextView txtT = new TextView(this);
-            txtT.setText(s.getTitle());
-            txtT.setTextColor(textColor);
-            txtT.setTextSize(13f);
-            txtT.setTypeface(null, android.graphics.Typeface.BOLD);
-            txtT.setSingleLine(true);
-            txtT.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            txtT.setPadding(4, 10, 4, 2);
-
-            TextView txtA = new TextView(this);
-            txtA.setText(s.getArtist());
-            txtA.setTextColor(subColor);
-            txtA.setTextSize(11f);
-            txtA.setSingleLine(true);
-            txtA.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            txtA.setPadding(4, 0, 4, 0);
-
-            card.addView(cv);
-            card.addView(txtT);
-            card.addView(txtA);
-
-            card.setOnClickListener(v -> {
-                cl.arichard.descargador.data.DeviceConnectManager connect =
-                        cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this);
-                if (connect.isControllingRemote()) {
-                    connect.playSong(s, Collections.singletonList(s), "songs", "");
-                } else {
-                    PlayerManager.getInstance().setPlaybackSource("songs", "");
-                    PlayerManager.getInstance().playSong(s, Collections.singletonList(s));
+            for (int col = 0; col < 2; col++) {
+                int idx = i + col;
+                if (idx >= visible.size()) {
+                    View spacer = new View(this);
+                    LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(0, 1, 1f);
+                    spLp.setMarginStart(gap / 2);
+                    row.addView(spacer, spLp);
+                    continue;
                 }
-                startActivity(new Intent(MainActivity.this, NowPlayingActivity.class));
-            });
+                Song s = visible.get(idx);
+                androidx.cardview.widget.CardView card = new androidx.cardview.widget.CardView(this);
+                card.setTag("recentPlayCard");
+                card.setRadius(dp(16));
+                card.setCardElevation(0f);
+                card.setCardBackgroundColor(cardBg);
+                LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (col == 0) cardLp.setMarginEnd(gap / 2);
+                else cardLp.setMarginStart(gap / 2);
+                card.setLayoutParams(cardLp);
 
-            cl.arichard.descargador.util.SafeTap.installRowTap(card);
-            layoutRecentPlaysCards.addView(card);
-            }, i * 18L);
+                LinearLayout inner = new LinearLayout(this);
+                inner.setOrientation(LinearLayout.VERTICAL);
+                inner.setPadding(dp(8), dp(8), dp(8), dp(10));
+
+                FrameLayout artWrap = new FrameLayout(this);
+                androidx.cardview.widget.CardView cv = new androidx.cardview.widget.CardView(this);
+                cv.setRadius(dp(12));
+                cv.setCardElevation(0f);
+                cv.setCardBackgroundColor(AccentColors.getColor(this, R.color.bg_primary));
+                ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                cv.addView(iv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                CoverArtLoader.getInstance().loadSongCover(s.getCoverPath(), iv);
+                artWrap.addView(cv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, artSize));
+
+                ImageView playBadge = new ImageView(this);
+                playBadge.setImageResource(R.drawable.ic_play_arrow);
+                playBadge.setColorFilter(0xFFFFFFFF);
+                playBadge.setPadding(dp(7), dp(7), dp(7), dp(7));
+                android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+                circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                circle.setColor(accent);
+                playBadge.setBackground(circle);
+                playBadge.setElevation(dp(3));
+                FrameLayout.LayoutParams playLp = new FrameLayout.LayoutParams(dp(34), dp(34),
+                        android.view.Gravity.END | android.view.Gravity.BOTTOM);
+                playLp.setMargins(0, 0, dp(8), dp(8));
+                artWrap.addView(playBadge, playLp);
+
+                TextView txtT = new TextView(this);
+                txtT.setText(s.getTitle());
+                txtT.setTextColor(textColor);
+                txtT.setTextSize(13f);
+                txtT.setTypeface(null, android.graphics.Typeface.BOLD);
+                txtT.setSingleLine(true);
+                txtT.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                txtT.setPadding(dp(4), dp(8), dp(4), dp(2));
+
+                TextView txtA = new TextView(this);
+                txtA.setText(s.getArtist());
+                txtA.setTextColor(subColor);
+                txtA.setTextSize(11.5f);
+                txtA.setSingleLine(true);
+                txtA.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                txtA.setPadding(dp(4), 0, dp(4), 0);
+
+                inner.addView(artWrap, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, artSize));
+                inner.addView(txtT, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                inner.addView(txtA, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                card.addView(inner, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+                card.setOnClickListener(v -> {
+                    cl.arichard.descargador.data.DeviceConnectManager connect =
+                            cl.arichard.descargador.data.DeviceConnectManager.getInstance(MainActivity.this);
+                    if (connect.isControllingRemote()) {
+                        connect.playSong(s, Collections.singletonList(s), "songs", "");
+                    } else {
+                        PlayerManager.getInstance().setPlaybackSource("songs", "");
+                        PlayerManager.getInstance().playSong(s, Collections.singletonList(s));
+                    }
+                    startActivity(new Intent(MainActivity.this, NowPlayingActivity.class));
+                });
+
+                cl.arichard.descargador.util.SafeTap.installRowTap(card);
+                row.addView(card);
+            }
+            layoutRecentPlaysCards.addView(row);
         }
     }
 
@@ -3286,7 +3370,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         refreshDiscoveryContent();
         reconcileAutoDownloads();
         // Tras iniciar sesión, la primera sincronización trae playlists e historial: las recomendaciones se calculan con eso.
-        if (uiState != null && uiState.forYouStarted && !uiState.forYouAfterSync) { uiState.forYouAfterSync = true; refreshForYou(true); }
+        if (uiState != null && uiState.forYouStarted && !uiState.forYouAfterSync) { uiState.forYouAfterSync = true; refreshForYou(false); }
     }
 
     /** Tracks that are neither saved on this device nor being fetched right now. */
@@ -3411,7 +3495,7 @@ public class MainActivity extends AppearanceActivity implements PlayerManager.Pl
         refreshDiscoveryContent();
         cl.arichard.descargador.data.ClickStats clicks = cl.arichard.descargador.data.ClickStats.getInstance(this);
         // Solo al abrir la app: volver de otra pantalla no cambia las recomendaciones que ya estás viendo.
-        if (!uiState.forYouStarted && loadsRecommendationsOnStart()) { uiState.forYouStarted = true; refreshForYou(true); }
+        if (!uiState.forYouStarted && loadsRecommendationsOnStart()) { uiState.forYouStarted = true; refreshForYou(false); }
         PlayerManager.getInstance().addListener(this);
         cl.arichard.descargador.data.DeviceConnectManager.getInstance(this).addListener(connectListener);
         updateMiniPlayer();

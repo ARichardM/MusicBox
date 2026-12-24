@@ -50,7 +50,20 @@
         this._host.style.cssText = 'width:100%;height:100%';
         this.append(this._host);
       }
+      if (this._prewarmRequested) {
+        this._prewarmRequested = false;
+        loadApi().then(() => this._start()).catch(() => {});
+      }
       this._queueLoad();
+    }
+
+    prewarm() {
+      if (this._player || !navigator.onLine) return;
+      if (!this.isConnected) {
+        this._prewarmRequested = true;
+        return;
+      }
+      loadApi().then(() => this._start()).catch(() => {});
     }
 
     attributeChangedCallback() { this._pendingTime = 0; this._loadedId = ''; this._queueLoad(); }
@@ -256,4 +269,8 @@
   }
 
   if (!customElements.get('yt-media')) customElements.define('yt-media', YouTubeMedia);
+  window.prewarmYouTubeApi = () => {
+    if (!navigator.onLine) return Promise.resolve();
+    return loadApi().catch(() => {});
+  };
 })();

@@ -160,19 +160,95 @@ public class HomePolishDeviceTest {
             apply.run();
             Thread.sleep(1500);
             device.takeScreenshot(new java.io.File(context.getExternalFilesDir(null), "home-mixes.png"));
+            // Llamar populateHomeMixes sin cambios no destruye ni recrea las tarjetas (cero parpadeo al volver de pestaña).
+            View firstCardBefore = cards.get(0);
+            apply.run();
+            List<View> cardsAfterNoChange = main(() -> mixCards(host, new ArrayList<>()));
+            assertSame("Mix cards are preserved when unchanged", firstCardBefore, cardsAfterNoChange.get(0));
             // Guardar una canción después de generar el mix la quita de la tarjeta y de la cola.
             manager.createPlaylist(playlist);
             manager.addSongToPlaylist(playlist, "youtube:" + ids[0]);
             apply.run();
             List<View> refreshed = main(() -> mixCards(host, new ArrayList<>()));
             assertEquals(Tr.t("Tu mix semanal") + ", 5" + Tr.t(" canciones"), main(() -> refreshed.get(0).getContentDescription().toString()));
-            action(() -> refreshed.get(0).performClick());
+            // Tocar el botón circular de play reproduce directo saltando la canción guardada.
+            View playCircle = main(() -> refreshed.get(0).findViewWithTag("homeMixPlay"));
+            assertNotNull("Play button exists on mix card", playCircle);
+            action(playCircle::performClick);
             waitFor(() -> !player.getQueue().isEmpty());
             for (Song song : player.getQueue()) assertNotEquals("youtube:" + ids[0], song.getPath());
             assertEquals(5, player.getQueue().size());
+            // Volver a MainActivity y tocar la tarjeta abre la página dedicada del Mix.
+            device.pressBack();
+            Thread.sleep(600);
+            android.app.Instrumentation.ActivityMonitor mixMonitor =
+                    InstrumentationRegistry.getInstrumentation().addMonitor(ArtistActivity.class.getName(), null, false);
+            try {
+                action(() -> refreshed.get(0).performClick());
+                ArtistActivity mixActivity = (ArtistActivity) mixMonitor.waitForActivityWithTimeout(8000);
+                assertNotNull("Clicking a mix card opens its dedicated detail page", mixActivity);
+                try {
+                    View titleView = main(() -> mixActivity.getWindow().getDecorView().findViewWithTag("mixPageTitle"));
+                    assertNotNull("Mix page renders title", titleView);
+                    assertEquals(Tr.t("Tu mix semanal"), main(() -> ((android.widget.TextView) titleView).getText().toString()));
+                } finally {
+                    action(mixActivity::finish);
+                }
+            } finally {
+                InstrumentationRegistry.getInstrumentation().removeMonitor(mixMonitor);
+            }
         } finally {
             manager.deletePlaylist(playlist);
             context.getSharedPreferences("recommendations", 0).edit().remove("weekly:guest").commit();
+            action(activity::finish);
+        }
+    }
+
+    @Test public void recentPlaysRenderAsTwoColumnGridWithoutNestedScroll() throws Exception {
+        SearchHistoryManager history = SearchHistoryManager.getInstance(context);
+        List<Song> subset = samples.size() >= 4 ? new ArrayList<>(samples.subList(0, 4)) : new ArrayList<>(samples);
+        for (Song song : subset) history.recordPlayedSong(song);
+        MainActivity activity = (MainActivity) launch(PreviewMainActivity.class);
+        try {
+            View section = activity.findViewById(R.id.sectionRecentPlays);
+            LinearLayout grid = activity.findViewById(R.id.layoutRecentPlaysCards);
+            waitFor(() -> main(() -> section.getVisibility() == View.VISIBLE && grid.getChildCount() > 0));
+            assertEquals("Recent plays section visible", View.VISIBLE, (int) main(section::getVisibility));
+            assertFalse("No nested HorizontalScrollView around recent plays",
+                    main(() -> grid.getParent() instanceof android.widget.HorizontalScrollView));
+            int expectedRows = (subset.size() + 1) / 2;
+            assertEquals("Two-column grid row count", expectedRows, (int) main(grid::getChildCount));
+            List<View> cards = main(() -> {
+                List<View> found = new ArrayList<>();
+                for (int r = 0; r < grid.getChildCount(); r++) {
+                    View row = grid.getChildAt(r);
+                    if (row instanceof android.view.ViewGroup) {
+                        android.view.ViewGroup rg = (android.view.ViewGroup) row;
+                        for (int c = 0; c < rg.getChildCount(); c++) {
+                            View child = rg.getChildAt(c);
+                            if ("recentPlayCard".equals(child.getTag())) found.add(child);
+                        }
+                    }
+                }
+                return found;
+            });
+            assertEquals("All recent songs rendered as cards", subset.size(), cards.size());
+            waitFor(() -> main(() -> cards.get(0).getWidth() > 100 && cards.get(0).getHeight() > cards.get(0).getWidth()));
+            action(() -> {
+                for (android.view.ViewParent parent = section.getParent(); parent != null; parent = parent.getParent()) {
+                    if (parent instanceof android.widget.ScrollView || parent instanceof androidx.core.widget.NestedScrollView) {
+                        Rect pos = new Rect();
+                        section.getDrawingRect(pos);
+                        ((android.view.ViewGroup) parent).offsetDescendantRectToMyCoords(section, pos);
+                        ((View) parent).scrollTo(0, Math.max(0, pos.top - 32));
+                        break;
+                    }
+                }
+            });
+            Thread.sleep(600);
+            device.takeScreenshot(new java.io.File(context.getExternalFilesDir(null), "home-recent.png"));
+        } finally {
+            context.getSharedPreferences("search_history_prefs", 0).edit().clear().commit();
             action(activity::finish);
         }
     }

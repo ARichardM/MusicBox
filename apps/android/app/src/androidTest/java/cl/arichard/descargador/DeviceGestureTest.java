@@ -96,21 +96,23 @@ public class DeviceGestureTest {
                 cl.arichard.descargador.data.SearchHistoryManager.getInstance(context);
         history.recordPlayedSong(songs.get(0));
         history.recordPlayedSong(songs.get(1));
+        for (int q = 1; q <= 5; q++) history.addSearchQuery("Verificación carrusel " + q);
         action(() -> { player.playNext(); }); waitFor(() -> main(() -> !player.isLoading()));
         action(() -> { if (player.isPlaying()) player.togglePlayPause(); });
         // Refresh discovery after recording the play.
         page(false); view("chipSongs").click(); page(true);
         android.app.Activity home = resumed();
-        waitFor(() -> main(() -> home.findViewById(R.id.sectionRecentPlays).getVisibility() == android.view.View.VISIBLE));
+        waitFor(() -> main(() -> home.findViewById(R.id.sectionRecentPlays).getVisibility() == android.view.View.VISIBLE
+                && home.findViewById(R.id.sectionRecentQueries).getVisibility() == android.view.View.VISIBLE));
         action(() -> {
             androidx.core.widget.NestedScrollView discovery = home.findViewById(R.id.containerSearchDiscovery);
-            android.view.View recent = home.findViewById(R.id.recentPlaysScroll);
+            android.view.View queries = home.findViewById(R.id.recentQueriesScroll);
             Rect position = new Rect();
-            recent.getDrawingRect(position);
-            discovery.offsetDescendantRectToMyCoords(recent, position);
+            queries.getDrawingRect(position);
+            discovery.offsetDescendantRectToMyCoords(queries, position);
             discovery.scrollTo(0, position.top);
         });
-        Rect carousel = view("recentPlaysScroll").getVisibleBounds();
+        Rect carousel = view("recentQueriesScroll").getVisibleBounds();
         for (int i = 0; i < 3; i++) swipe(carousel, true);
         assertTrue("Carousel must not change page", device.hasObject(By.res(pkg, "navTabSearch").selected(true)));
         swipe(carousel, false); view("inputSearch");

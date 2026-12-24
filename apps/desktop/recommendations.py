@@ -7,6 +7,7 @@ funciones de red se inyectan, así que se prueba sin conexión.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import re
 import time
 
@@ -163,6 +164,13 @@ class Recommender:
             except (KeyError, TypeError, ValueError):
                 continue
 
+    def last_known(self) -> dict | None:
+        """Devuelve la última recomendación guardada para pintar Inicio al instante al arrancar."""
+        if not self._cache:
+            return None
+        _sig, (_at, result) = max(self._cache.items(), key=lambda item: item[1][0])
+        return dict(result) if isinstance(result, dict) else None
+
     def compute(self, stats, known_ids=(), known_titles=(), recent_queries=(), now=None, fresh=False) -> dict:
         """Devuelve ``{"songs", "artists", "mode"}``; ``mode`` es seeds, queries, trending o offline.
 
@@ -182,11 +190,16 @@ class Recommender:
         results, mixes, exclude, exclude_titles = [], [], set(known_ids), list(known_titles)
         if mode == "seeds":
             top = seeds[0][2] or 1.0
-            for key, _title, score in seeds:
+            video_ids = [key[3:] for key, _title, _score in seeds]
+            if len(video_ids) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(video_ids))) as pool:
+                    fetched = list(pool.map(lambda vid: self._safe(self._related, vid), video_ids))
+            else:
+                fetched = [self._safe(self._related, video_ids[0])] if video_ids else []
+            for (key, _title, score), entries in zip(seeds, fetched):
                 video_id = key[3:]
                 exclude.add(video_id)
                 exclude_titles.append(_title)
-                entries = self._safe(self._related, video_id)
                 if entries:
                     results.append((score / top, entries))
                     seed_entry = next((entry for entry in entries if str(entry.get("id")) == video_id), None)

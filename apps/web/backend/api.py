@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("musicbox.web")
 
-app = FastAPI(title="MusicBox Web API", version="2.5.3")
+app = FastAPI(title="MusicBox Web API", version="2.5.4")
 
 app.add_middleware(
     CORSMiddleware,
@@ -56,7 +56,38 @@ VideoId = Annotated[str, ApiPath(pattern=r'^[A-Za-z0-9_-]{11}$')]
 # Caché en memoria para stream URLs (15 minutos de TTL)
 STREAM_CACHE: dict[str, tuple[float, str, dict]] = {}
 STREAM_CACHE_TTL = 900  # 15 min
+_INFLIGHT_STREAMS: dict[str, asyncio.Future] = {}
 DOWNLOAD_SLOTS = asyncio.Semaphore(2)
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_SHARED_STREAM_CLIENT: httpx.AsyncClient | None = None
+
+
+def _get_stream_client() -> tuple[httpx.AsyncClient, bool]:
+    """Reutiliza un pool persistente con keep-alive en producción; si un test parchea AsyncClient, usa uno dedicado."""
+    global _SHARED_STREAM_CLIENT
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        return httpx.AsyncClient(timeout=20.0, follow_redirects=True), True
+    if _SHARED_STREAM_CLIENT is None or _SHARED_STREAM_CLIENT.is_closed:
+        _SHARED_STREAM_CLIENT = httpx.AsyncClient(
+            timeout=20.0,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=24, keepalive_expiry=5.0),
+        )
+    return _SHARED_STREAM_CLIENT, False
+
+
+@app.on_event("startup")
+async def _warm_runtime():
+    if httpx.AsyncClient is _REAL_ASYNC_CLIENT:
+        asyncio.create_task(asyncio.to_thread(youtube_streams.warm_visitor_data))
+
+
+@app.on_event("shutdown")
+async def _close_runtime():
+    global _SHARED_STREAM_CLIENT
+    if _SHARED_STREAM_CLIENT is not None and not _SHARED_STREAM_CLIENT.is_closed:
+        await _SHARED_STREAM_CLIENT.aclose()
+    _SHARED_STREAM_CLIENT = None
 
 
 def remove_download_directory(directory: Path):
@@ -159,7 +190,7 @@ async def health():
     return {
         "status": "ok",
         "app": "MusicBox Web",
-        "version": "2.5.3",
+        "version": "2.5.4",
         "build": "release-v2419",
         "has_cookies": COOKIE_PATH.is_file() and COOKIE_PATH.stat().st_size > 0,
         "stream_blocked": provider_blocked(),
@@ -317,9 +348,20 @@ async def recommendations():
 
 @app.get("/api/related/{video_id}")
 async def related(video_id: VideoId, count: Annotated[int, Query(ge=1, le=40)] = 20):
+    cache_key = f"related:{video_id}:{count}"
+    now = time.monotonic()
+    if cache_key in SEARCH_CACHE:
+        ts, data = SEARCH_CACHE[cache_key]
+        if now - ts < 900:
+            SEARCH_CACHE.move_to_end(cache_key)
+            return data
     loop = asyncio.get_running_loop()
     try:
         tracks = await loop.run_in_executor(None, ytmusic.related, video_id, count)
+        if tracks:
+            if len(SEARCH_CACHE) >= SEARCH_CACHE_MAX:
+                SEARCH_CACHE.popitem(last=False)
+            SEARCH_CACHE[cache_key] = (now, tracks)
         return tracks
     except Exception as exc:
         logger.error("Error en related '%s': %s", video_id, exc)
@@ -473,37 +515,53 @@ async def stream_audio(video_id: VideoId, request: Request, video: bool = False)
             return FileResponse(local, media_type=_audio_type(local), headers={"Accept-Ranges": "bytes"})
         if provider_blocked():
             raise HTTPException(status_code=503, detail=BLOCKED_DETAIL)
-        try:
-            url = f"https://www.youtube.com/watch?v={video_id}"
-            if video:
-                def resolve_video():
-                    source = ytmusic.playable_video_source(video_id)
-                    if not source:
-                        raise HTTPException(status_code=404, detail="Esta canción no tiene un clip disponible.")
-                    return youtube_streams.resolve_stream(f"https://www.youtube.com/watch?v={source}", _extract_info, video=True)
+        inflight = _INFLIGHT_STREAMS.get(cache_key)
+        if inflight is not None:
+            kind, result = await asyncio.shield(inflight)
+        else:
+            fut: asyncio.Future = loop.create_future()
+            _INFLIGHT_STREAMS[cache_key] = fut
+            try:
+                url = f"https://www.youtube.com/watch?v={video_id}"
+                if video:
+                    def resolve_video():
+                        source = ytmusic.playable_video_source(video_id)
+                        if not source:
+                            raise HTTPException(status_code=404, detail="Esta canción no tiene un clip disponible.")
+                        return youtube_streams.resolve_stream(f"https://www.youtube.com/watch?v={source}", _extract_info, video=True)
 
-                kind, result = "url", await asyncio.to_thread(resolve_video)
-            else:
-                kind, result = await loop.run_in_executor(None, youtube_streams.resolve_or_cache, url, _extract_info,
+                    resolved = ("url", await asyncio.to_thread(resolve_video))
+                else:
+                    resolved = await loop.run_in_executor(None, youtube_streams.resolve_or_cache, url, _extract_info,
                                                           _download_audio, FALLBACK_FOLDER)
-            if kind == "file":
-                # Ninguna herramienta dio un enlace directo: se sirvió el audio descargado, sin cortar la música.
-                _remember_fallback(video_id, result)
-                return FileResponse(result, media_type=_audio_type(result), headers={"Accept-Ranges": "bytes"})
-            info = result
-            stream_url = info.get("url")
-            if not stream_url:
-                raise HTTPException(status_code=404, detail="No se encontró stream de audio")
-            yt_headers = info.get("http_headers") or {}
-            store_cached_stream(cache_key, stream_url, yt_headers)
-        except HTTPException:
-            raise
-        except Exception as exc:
-            logger.error("Error resolviendo stream para '%s': %s", video_id, exc)
-            note_provider_error(exc)
-            if video:
-                raise HTTPException(status_code=503, detail="El vídeo no está disponible desde el servidor.")
-            raise HTTPException(status_code=503, detail="YouTube no permitió obtener el audio desde el servidor. Puedes reproducir en línea; la descarga requiere que el administrador revise el acceso del servidor a YouTube.")
+                if not fut.done():
+                    fut.set_result(resolved)
+                kind, result = resolved
+            except BaseException as exc:
+                if not fut.done():
+                    fut.set_exception(exc)
+                    fut.exception()  # evita warning si no había otros observadores
+                if isinstance(exc, HTTPException):
+                    raise
+                logger.error("Error resolviendo stream para '%s': %s", video_id, exc)
+                note_provider_error(exc)
+                if video:
+                    raise HTTPException(status_code=503, detail="El vídeo no está disponible desde el servidor.")
+                raise HTTPException(status_code=503, detail="YouTube no permitió obtener el audio desde el servidor. Puedes reproducir en línea; la descarga requiere que el administrador revise el acceso del servidor a YouTube.")
+            finally:
+                if _INFLIGHT_STREAMS.get(cache_key) is fut:
+                    _INFLIGHT_STREAMS.pop(cache_key, None)
+
+        if kind == "file":
+            # Ninguna herramienta dio un enlace directo: se sirvió el audio descargado, sin cortar la música.
+            _remember_fallback(video_id, result)
+            return FileResponse(result, media_type=_audio_type(result), headers={"Accept-Ranges": "bytes"})
+        info = result
+        stream_url = info.get("url")
+        if not stream_url:
+            raise HTTPException(status_code=404, detail="No se encontró stream de audio")
+        yt_headers = info.get("http_headers") or {}
+        store_cached_stream(cache_key, stream_url, yt_headers)
 
     # Use the same headers with which the resolver validated the signed URL.
     req_headers = dict(yt_headers)
@@ -511,16 +569,25 @@ async def stream_audio(video_id: VideoId, request: Request, video: bool = False)
     range_header, whole_file = _upstream_range(request.headers.get("range"))
     req_headers["Range"] = range_header
 
-    client = httpx.AsyncClient(timeout=20.0, follow_redirects=True)
+    client, close_client = _get_stream_client()
     try:
         upstream_req = client.build_request(request.method, stream_url, headers=req_headers)
         upstream_resp = await client.send(upstream_req, stream=True)
         if upstream_resp.status_code not in (200, 206):
             status = upstream_resp.status_code
             await upstream_resp.aclose()
-            await client.aclose()
+            if close_client:
+                await client.aclose()
             STREAM_CACHE.pop(cache_key, None)
             raise HTTPException(status_code=502, detail=f'El proveedor rechazó el {"vídeo" if video else "audio"} ({status}).')
+
+        # Si YouTube redirigió (302) a otro nodo CDN, guardamos la URL final para ahorrar ese salto en los rangos siguientes.
+        final_url = getattr(upstream_resp, "url", None)
+        if isinstance(final_url, (str, httpx.URL)):
+            final_str = str(final_url)
+            if final_str.startswith("http") and final_str != stream_url:
+                stream_url = final_str
+                store_cached_stream(cache_key, stream_url, yt_headers)
 
         # Sin Range, el cliente espera el archivo entero: se encadenan fragmentos acotados y se responde 200.
         total = None
@@ -553,7 +620,8 @@ async def stream_audio(video_id: VideoId, request: Request, video: bool = False)
                         await next_resp.aclose()
             finally:
                 await upstream_resp.aclose()
-                await client.aclose()
+                if close_client:
+                    await client.aclose()
 
         response_headers = {
             "Accept-Ranges": "bytes",
@@ -570,7 +638,8 @@ async def stream_audio(video_id: VideoId, request: Request, video: bool = False)
 
         if request.method == "HEAD":
             await upstream_resp.aclose()
-            await client.aclose()
+            if close_client:
+                await client.aclose()
             return Response(status_code=status_code, headers=response_headers)
 
         return StreamingResponse(
@@ -581,7 +650,8 @@ async def stream_audio(video_id: VideoId, request: Request, video: bool = False)
     except HTTPException:
         raise
     except Exception as exc:
-        await client.aclose()
+        if close_client:
+            await client.aclose()
         logger.error("Error en streaming para '%s': %s", video_id, exc)
         raise HTTPException(status_code=502, detail=str(exc))
 

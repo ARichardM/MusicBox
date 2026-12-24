@@ -325,18 +325,12 @@
                                 android:textStyle="bold"
                                 android:letterSpacing="-0.01"/>
 
-                            <cl.arichard.descargador.util.AxisHorizontalScrollView android:id="@+id/recentPlaysScroll"
+                            <LinearLayout
+                                android:id="@+id/layoutRecentPlaysCards"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="12dp"
-                                android:scrollbars="none">
-
-                                <LinearLayout
-                                    android:id="@+id/layoutRecentPlaysCards"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:orientation="horizontal"/>
-                            </cl.arichard.descargador.util.AxisHorizontalScrollView>
+                                android:orientation="vertical"/>
                         </LinearLayout>
 
                         <!-- Section 3: Más Escuchadas / Top Biblioteca -->

@@ -10,9 +10,30 @@
   <link rel="icon" type="image/x-icon" href="favicon.ico">
   <link rel="icon" type="image/png" sizes="192x192" href="logo_cube.png">
   <link rel="apple-touch-icon" href="logo_cube.png">
-  <link rel="stylesheet" href="style.css?build=2.5.3">
-  <link rel="stylesheet" href="experience.css?build=2.5.3">
-  <link rel="stylesheet" href="pages.css?build=2.5.3">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://www.youtube.com" crossorigin>
+  <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        var theme = localStorage.getItem('musicbox_theme') || 'dark';
+        root.setAttribute('data-theme', theme);
+        if (localStorage.getItem('musicbox_accent') === 'orange') root.setAttribute('data-accent', 'orange');
+        var verification = new URLSearchParams(location.search).has('verification');
+        var savedUser = null;
+        try { savedUser = JSON.parse(localStorage.getItem('musicbox_user') || 'null'); } catch (_) {}
+        if (!verification && !savedUser) root.classList.add('auth-required');
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    html.auth-required #login-overlay { display: flex !important; }
+    html.auth-required #app-layout, html.auth-required #bottom-player { visibility: hidden; }
+  </style>
+  <link rel="stylesheet" href="style.css?build=2.5.4">
+  <link rel="stylesheet" href="experience.css?build=2.5.4">
+  <link rel="stylesheet" href="pages.css?build=2.5.4">
 </head>
 <body>
   <!-- Pantalla de Login (Exacta a Desktop Main.qml:800-810) -->
@@ -395,7 +416,7 @@
           <div class="settings-row">
             <div class="settings-info-text">
               <div class="setting-name" style="font-size:18px;">MusicBox</div>
-              <div class="setting-desc">Versión 2.5.3 Web</div>
+              <div class="setting-desc">Versión 2.5.4 Web</div>
             </div>
             <div class="badge-uptodate">
               <span class="badge-dot"></span>
@@ -511,25 +532,25 @@
   </div>
 
   <!-- Firebase App, Auth y Firestore SDKs Oficiales -->
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
-  <script src="runtime-config.js"></script>
-  <script src="images.js?build=2.5.3"></script>
-  <script src="core.js?build=2.5.3"></script>
-  <script src="ytmedia.js?build=2.5.3"></script>
-  <script src="app.js?build=2.5.3"></script>
-  <script src="stats.js?build=2.5.3"></script>
-  <script src="parity.js?build=2.5.3"></script>
-  <script src="i18n.js?build=2.5.3"></script>
-  <script src="experience.js?build=2.5.3"></script>
-  <script src="account.js?build=2.5.3"></script>
-  <script src="connect.js?build=2.5.3"></script>
-  <script src="mixbar.js?build=2.5.3"></script>
-  <script src="session.js?build=2.5.3"></script>
-  <script src="pages.js?build=2.5.3"></script>
-  <script src="selects.js?build=2.5.3"></script>
-  <script src="motion.js?build=2.5.3"></script>
+  <script defer src="runtime-config.js"></script>
+  <script defer src="images.js?build=2.5.4"></script>
+  <script defer src="core.js?build=2.5.4"></script>
+  <script defer src="ytmedia.js?build=2.5.4"></script>
+  <script defer src="app.js?build=2.5.4"></script>
+  <script defer src="stats.js?build=2.5.4"></script>
+  <script defer src="parity.js?build=2.5.4"></script>
+  <script defer src="i18n.js?build=2.5.4"></script>
+  <script defer src="experience.js?build=2.5.4"></script>
+  <script defer src="account.js?build=2.5.4"></script>
+  <script defer src="connect.js?build=2.5.4"></script>
+  <script defer src="mixbar.js?build=2.5.4"></script>
+  <script defer src="session.js?build=2.5.4"></script>
+  <script defer src="pages.js?build=2.5.4"></script>
+  <script defer src="selects.js?build=2.5.4"></script>
+  <script defer src="motion.js?build=2.5.4"></script>
 </body>
 </html>

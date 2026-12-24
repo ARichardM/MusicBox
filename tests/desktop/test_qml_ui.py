@@ -1070,6 +1070,25 @@ class QmlUiTests(unittest.TestCase):
             bridge.playHomeMix("weekly")
             self.assertEqual([row["id"] for row in bridge._queue], [row["id"] for row in weekly[2:]])
             self.assertEqual(started[0]["id"], weekly[2]["id"])
+            # Abrir el mix muestra su página propia con pistas filtradas, reproducción por índice, aleatorio y guardar playlist.
+            bridge.openHomeMix("weekly")
+            QTest.qWait(250)
+            self.assertTrue(bridge.mixOpen)
+            self.assertEqual(bridge.mixKey, "weekly")
+            self.assertEqual([row["id"] for row in bridge.mixTracks], [row["id"] for row in weekly[2:]])
+            self.assertTrue(bridge.mixCanSave)
+            mix_page = next((it for it in items(root.contentItem()) if it.objectName() == "mixPage"), None)
+            self.assertIsNotNone(mix_page)
+            self.assertTrue(mix_page.isVisible())
+            started.clear()
+            bridge.playHomeMixFrom("weekly", 1, False)
+            self.assertEqual(started[0]["id"], weekly[3]["id"])
+            bridge.saveHomeMixAsPlaylist("weekly")
+            self.assertTrue(bridge.mixSaved)
+            self.assertTrue(any(name.startswith(bridge.mixTitle) for name in bridge._playlists))
+            bridge.closeMix()
+            QTest.qWait(150)
+            self.assertFalse(bridge.mixOpen)
             preview_dir = os.environ.get("MUSICBOX_UI_PREVIEW_DIR")
             if preview_dir:
                 Path(preview_dir).mkdir(parents=True, exist_ok=True)
@@ -1079,6 +1098,71 @@ class QmlUiTests(unittest.TestCase):
                     QTest.qWait(900)
                     self.assertTrue(root.grabWindow().save(str(Path(preview_dir) / f"home-mixes-{width}.png")))
             self.assertFalse([error for error in errors if "Main.qml" in error and "Error transferring" not in error], errors)
+
+    def test_recent_played_renders_as_modern_grid_without_nested_scroll(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QSettings(str(Path(directory) / "settings.ini"), QSettings.IniFormat)
+            with patch.object(module, "FirebaseDesktopClient", return_value=SimpleNamespace(refresh_token="", configured=False)):
+                bridge = module.MusicBoxBridge(settings=settings, load_startup=False)
+            bridge._user = {"uid": "test-only"}
+            colors = ["#E4572E", "#17BEBB", "#FFC914", "#76B041", "#7768AE", "#3A86FF"]
+            titles = [
+                ("シンデレラ - Cinderella", "Cidergirl"),
+                ("狂乱 Hey Kids!! - Kyouran Hey Kids!!", "THE ORAL CIGARETTES"),
+                ("センチメートル - Centimeter", "the peggies"),
+                ("NIGHT DANCER", "imase"),
+                ("少女A", "siinamota"),
+                ("Dream lantern (Full Movie Version)", "RADWIMPS"),
+            ]
+            played = {}
+            for idx, (title, artist) in enumerate(titles):
+                image = QImage(160, 160, QImage.Format_RGB32)
+                image.fill(QColor(colors[idx % len(colors)]))
+                path = Path(directory) / f"recent{idx}.png"
+                image.save(str(path))
+                vid = f"rec{idx:08d}"
+                played[vid] = {
+                    "id": vid,
+                    "title": title,
+                    "artist": artist,
+                    "subtitle": artist,
+                    "thumbnail": QUrl.fromLocalFile(str(path)).toString(),
+                    "duration": 210,
+                    "url": f"https://www.youtube.com/watch?v={vid}",
+                }
+            bridge._activity = {"played": played}
+            bridge._home_loading = False
+            engine, root, errors = self.window_for(bridge)
+            try:
+                bridge.discoveryChanged.emit()
+                bridge.homeLoadingChanged.emit()
+                root.setProperty("page", 0)
+                root.setProperty("width", 1280)
+                root.setProperty("height", 800)
+                QTest.qWait(700)
+
+                def items(item):
+                    for child in item.childItems():
+                        yield child
+                        yield from items(child)
+
+                grid = next((it for it in items(root.contentItem()) if it.objectName() == "recentPlayedGrid"), None)
+                self.assertIsNotNone(grid)
+                self.assertTrue(grid.isVisible())
+                cards = [it for it in items(grid) if it.objectName() == "recentCard"]
+                self.assertEqual(len(cards), len(titles))
+                for card in cards:
+                    self.assertGreater(card.width(), 120)
+                    self.assertGreater(card.height(), 180)
+                preview_dir = os.environ.get("MUSICBOX_UI_PREVIEW_DIR")
+                if preview_dir:
+                    Path(preview_dir).mkdir(parents=True, exist_ok=True)
+                    self.assertTrue(root.grabWindow().save(str(Path(preview_dir) / "desktop-recent-grid.png")))
+                self.assertFalse([error for error in errors if "Main.qml" in error and "Error transferring" not in error], errors)
+            finally:
+                root.close()
+                engine.deleteLater()
+                APP.processEvents()
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,11 @@ public final class Tr {
         m.put("Lo que más reproduces", "What you play the most");
         m.put("Las canciones que marcaste", "Songs you liked");
         m.put("Descubrimientos nuevos cada lunes", "New discoveries every Monday");
+        m.put("Guardar como playlist", "Save as playlist");
+        m.put("Guardada como playlist", "Saved as playlist");
+        m.put("Playlist «%s» guardada", "Saved “%s” as playlist");
+        m.put("Aleatorio", "Shuffle");
+        m.put("Mix", "Mix");
         m.put("Código", "Code");
         m.put("Autorizar", "Authorize");
         m.put("No se pudo validar la cuenta de Google.", "Could not validate the Google account.");

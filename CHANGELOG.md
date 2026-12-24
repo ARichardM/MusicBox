@@ -1,5 +1,22 @@
 # Historial de versiones
 
+## 2.5.4 — 23 de diciembre de 2026
+
+### Android, Windows y Web
+
+- **Páginas dedicadas para Mixes y Listas inteligentes:** *Hecho para ti*, *Mixes rápidos* y *Vuelve a escuchar* abren ahora su propia vista completa (con collage 2×2, etiqueta, descripción, conteo y duración, botones **Reproducir**, **Aleatorio**, **Guardar como playlist** y lista interactiva de canciones), mientras el botón circular de cada tarjeta reproduce directamente.
+- **Inicio y mixes sin parpadeos ni recargas al cambiar de pestaña:** se cachea el Inicio en memoria y almacenamiento local, se cargan las recomendaciones en paralelo y se comparan por firma para conservar las tarjetas intactas al volver desde otras secciones.
+- **«Escuchadas recientemente» rediseñada sin scroll propio:** nueva grilla moderna y responsiva armonizada con el sistema (autoajustable en Web y Windows, 2 columnas balanceadas en móvil y Android), con tarjetas redondeadas, portada cuadrada 1:1 sin recortes, insignia flotante de reproducción y textos en una línea con elipsis limpia.
+
+### Web
+
+- **Inicio de canciones mucho más rápido:** pool HTTP keep-alive hacia YouTube, caché de URLs resueltas tras redirecciones, precalentamiento de `visitorData` y `/api/related`, deduplicación de solicitudes simultáneas de stream, `audio.preload = "auto"`, precarga `HEAD` de la siguiente canción en cola y precalentamiento de `<yt-media>` cuando el stream directo está bloqueado.
+- **Acceso sin parpadeo del Inicio:** en la primera visita sin sesión se muestra directamente la pantalla de acceso sin destellar el Inicio antes de redirigir al login.
+
+### Android
+
+- Versión de aplicación `2.5.4` (`versionCode 42`).
+
 ## 2.5.3 — 22 de diciembre de 2026
 
 ### Android, Windows y Web

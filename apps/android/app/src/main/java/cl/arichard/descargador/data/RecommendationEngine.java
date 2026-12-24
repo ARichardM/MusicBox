@@ -235,10 +235,29 @@ public class RecommendationEngine {
         List<String> excludeTitles = new ArrayList<>(knownTitles);
         if (mode.equals("seeds")) {
             double top = seeds.get(0).score > 0 ? seeds.get(0).score : 1.0;
-            for (ClickStats.Seed seed : seeds) {
+            List<List<SearchResult>> fetched = new ArrayList<>(seeds.size());
+            if (seeds.size() > 1) {
+                java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(Math.min(4, seeds.size()));
+                List<java.util.concurrent.Future<List<SearchResult>>> futures = new ArrayList<>(seeds.size());
+                for (ClickStats.Seed seed : seeds) {
+                    futures.add(pool.submit(() -> safeRelated(seed.videoId())));
+                }
+                for (java.util.concurrent.Future<List<SearchResult>> future : futures) {
+                    try {
+                        fetched.add(future.get());
+                    } catch (Exception e) {
+                        fetched.add(java.util.Collections.emptyList());
+                    }
+                }
+                pool.shutdownNow();
+            } else {
+                for (ClickStats.Seed seed : seeds) fetched.add(safeRelated(seed.videoId()));
+            }
+            for (int i = 0; i < seeds.size(); i++) {
+                ClickStats.Seed seed = seeds.get(i);
                 excludeIds.add(seed.videoId());
                 excludeTitles.add(seed.title);
-                List<SearchResult> entries = safeRelated(seed.videoId());
+                List<SearchResult> entries = fetched.get(i);
                 if (!entries.isEmpty()) {
                     lists.add(new Weighted(seed.score / top, entries));
                     List<SearchResult> tracks = combine(java.util.Collections.singletonList(new Weighted(1, entries)),

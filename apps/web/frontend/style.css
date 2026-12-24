@@ -122,6 +122,15 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Evita parpadeo del Inicio antes de mostrar la pantalla de inicio de sesión al abrir por primera vez */
+html.auth-required #login-overlay {
+  display: flex !important;
+}
+html.auth-required #app-layout,
+html.auth-required #bottom-player {
+  visibility: hidden;
+}
+
 /* Layout Global */
 .app-layout {
   display: flex;
@@ -1208,8 +1217,11 @@ html, body {
   display: flex;
   gap: 12px;
   overflow-x: auto;
-  padding-bottom: 10px;
-  scrollbar-width: thin;
+  padding-bottom: 6px;
+  scrollbar-width: none;
+}
+.artists-scroll-row::-webkit-scrollbar {
+  display: none;
 }
 
 .artist-bubble {

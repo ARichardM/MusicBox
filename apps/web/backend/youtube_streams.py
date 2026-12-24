@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import threading
@@ -11,6 +12,30 @@ import urllib.request
 import tempfile
 import uuid
 from pathlib import Path
+
+try:
+    import httpx as _httpx
+except Exception:  # pragma: no cover - entorno sin httpx usa urllib
+    _httpx = None
+
+_http_client_lock = threading.Lock()
+_http_client = None
+_probe_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="yt-probe")
+
+
+def _pooled_client():
+    global _http_client
+    if _httpx is None:
+        return None
+    if _http_client is None:
+        with _http_client_lock:
+            if _http_client is None:
+                _http_client = _httpx.Client(
+                    timeout=7.0,
+                    follow_redirects=True,
+                    limits=_httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=5.0),
+                )
+    return _http_client
 
 # None (cliente por defecto de yt-dlp) va primero: sigue los cambios anti-bot/PO-token de YouTube
 # igual que las descargas y entrega audio directo (m4a) en ~1,5 s. Los clientes fijos quedan como respaldo.
@@ -45,15 +70,28 @@ def _get_visitor_data(opener=urllib.request.urlopen, force_refresh: bool = False
     with _visitor_lock:
         if not force_refresh and _visitor_cache[1] and (now - _visitor_cache[0]) < _VISITOR_TTL:
             return _visitor_cache[1]
-    req = urllib.request.Request("https://www.youtube.com/sw.js_data", headers={"User-Agent": _VISIONOS_UA})
-    with opener(req, timeout=6) as resp:
-        raw = resp.read().decode("utf-8", errors="ignore")
+    client = _pooled_client() if opener is urllib.request.urlopen else None
+    if client is not None:
+        resp = client.get("https://www.youtube.com/sw.js_data", headers={"User-Agent": _VISIONOS_UA}, timeout=6.0)
+        raw = resp.text
+    else:
+        req = urllib.request.Request("https://www.youtube.com/sw.js_data", headers={"User-Agent": _VISIONOS_UA})
+        with opener(req, timeout=6) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
     match = _VISITOR_RE.search(raw)
     visitor = match.group(1) if match else ""
     if visitor:
         with _visitor_lock:
             _visitor_cache = (time.monotonic(), visitor)
     return visitor
+
+
+def warm_visitor_data() -> str:
+    """Precarga visitorData en segundo plano al iniciar el backend para evitar esperas en la primera canción."""
+    try:
+        return _get_visitor_data()
+    except Exception:
+        return ""
 
 
 def resolve_fast_audio(url: str, opener=urllib.request.urlopen) -> dict | None:
@@ -85,19 +123,30 @@ def resolve_fast_audio(url: str, opener=urllib.request.urlopen) -> dict | None:
                 "contentCheckOk": True,
                 "racyCheckOk": True,
             }).encode("utf-8")
-            req = urllib.request.Request(
-                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "User-Agent": _VISIONOS_UA,
-                    "X-YouTube-Client-Name": "101",
-                    "X-YouTube-Client-Version": "1.02",
-                    "X-Goog-Visitor-Id": visitor,
-                },
-            )
-            with opener(req, timeout=7) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            player_headers = {
+                "Content-Type": "application/json",
+                "User-Agent": _VISIONOS_UA,
+                "X-YouTube-Client-Name": "101",
+                "X-YouTube-Client-Version": "1.02",
+                "X-Goog-Visitor-Id": visitor,
+            }
+            client = _pooled_client() if opener is urllib.request.urlopen else None
+            if client is not None:
+                resp = client.post(
+                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    content=payload,
+                    headers=player_headers,
+                    timeout=7.0,
+                )
+                data = resp.json()
+            else:
+                req = urllib.request.Request(
+                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    data=payload,
+                    headers=player_headers,
+                )
+                with opener(req, timeout=7) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
             status = (data.get("playabilityStatus") or {}).get("status", "")
             if status == "LOGIN_REQUIRED" and attempt == 0:
                 continue
@@ -112,8 +161,12 @@ def resolve_fast_audio(url: str, opener=urllib.request.urlopen) -> dict | None:
             stream_url = best["url"]
             headers = {"User-Agent": _VISIONOS_UA}
             size = int(best.get("contentLength") or 0) or None
-            if not stream_is_reachable(stream_url, headers, opener, size):
+            ok, resolved_url = _probe_stream(stream_url, headers, opener, size)
+            if not ok:
+                if attempt == 0:
+                    continue
                 return None
+            stream_url = resolved_url or stream_url
             details = data.get("videoDetails") or {}
             duration = float(details.get("lengthSeconds") or 0) or (float(best.get("approxDurationMs") or 0) / 1000.0)
             if size and duration > 30 and size < duration * 3000:
@@ -149,23 +202,49 @@ def _options(client: str | None, **extra) -> dict:
 FAR_PROBE_OFFSET = 1_500_000
 
 
-def _range_responds(url: str, headers: dict | None, first: int, opener) -> bool:
-    request = urllib.request.Request(url, headers={**(headers or {}), "Range": f"bytes={first}-{first + 1}"})
+def _range_probe(url: str, headers: dict | None, first: int, opener) -> tuple[bool, str]:
+    req_headers = {**(headers or {}), "Range": f"bytes={first}-{first + 1}"}
+    client = _pooled_client() if opener is urllib.request.urlopen else None
+    if client is not None:
+        try:
+            with client.stream("GET", url, headers=req_headers, timeout=7.0) as response:
+                ok = response.status_code in (200, 206) or (response.status_code == 416 and first > 0)
+                return ok, str(response.url) if ok else ""
+        except Exception:
+            return False, ""
+    request = urllib.request.Request(url, headers=req_headers)
     try:
         with opener(request, timeout=7) as response:
-            return getattr(response, "status", 200) in (200, 206)
+            ok = getattr(response, "status", 200) in (200, 206)
+            return ok, url if ok else ""
     except urllib.error.HTTPError as exc:
-        return exc.code == 416 and first > 0  # el archivo es más corto que la prueba: no hay nada que rechazar
+        return exc.code == 416 and first > 0, ""  # el archivo es más corto que la prueba: no hay nada que rechazar
     except Exception:
-        return False
+        return False, ""
+
+
+def _range_responds(url: str, headers: dict | None, first: int, opener) -> bool:
+    ok, _ = _range_probe(url, headers, first, opener)
+    return ok
+
+
+def _probe_stream(url: str, headers: dict | None, opener=urllib.request.urlopen, size: int | None = None) -> tuple[bool, str]:
+    """Valida inicio y tramo lejano reutilizando el socket keep-alive (el inicio siempre va primero para no disparar 403 en CDN)."""
+    head_ok, final_url = _range_probe(url, headers, 0, opener)
+    if not head_ok:
+        return False, ""
+    target = final_url or url
+    far = size - 2 if size and size > 2 else FAR_PROBE_OFFSET
+    if far <= 0:
+        return True, target
+    far_ok, _ = _range_probe(target, headers, far, opener)
+    return far_ok, target if far_ok else ""
 
 
 def stream_is_reachable(url: str, headers: dict | None, opener=urllib.request.urlopen, size: int | None = None) -> bool:
     """Pide el primer byte con Range, como lo haría el reproductor, y un tramo lejano para descartar enlaces truncados."""
-    if not _range_responds(url, headers, 0, opener):
-        return False
-    far = size - 2 if size and size > 2 else FAR_PROBE_OFFSET  # con tamaño conocido se prueba el final del archivo
-    return far <= 0 or _range_responds(url, headers, far, opener)
+    ok, _ = _probe_stream(url, headers, opener, size)
+    return ok
 
 
 # El cliente que funcionó la última vez se prueba primero: así no se repite en cada canción el que suele fallar
@@ -197,11 +276,15 @@ def resolve_stream(url: str, extractor, opener=urllib.request.urlopen, video: bo
             stream = (info or {}).get("url", "")
             if video and stream and (info.get("vcodec") == "none" or info.get("acodec") == "none"):
                 continue
-            if stream and stream_is_reachable(stream, info.get("http_headers"), opener,
-                                              info.get("filesize") or info.get("filesize_approx")):
-                global _preferred_client
-                _preferred_client = client
-                return info
+            if stream:
+                ok, resolved_url = _probe_stream(stream, info.get("http_headers"), opener,
+                                                 info.get("filesize") or info.get("filesize_approx"))
+                if ok:
+                    if resolved_url and resolved_url != stream:
+                        info = dict(info, url=resolved_url)
+                    global _preferred_client
+                    _preferred_client = client
+                    return info
         except Exception as exc:  # cada cliente puede fallar de forma distinta
             last_error = exc
     if last_error:

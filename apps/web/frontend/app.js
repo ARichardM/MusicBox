@@ -403,7 +403,7 @@ let audio = document.createElement('video'); // Current native engine; crossfade
 audio.id = 'local-media-player';
 audio.playsInline = true;
 audio.controls = true;
-audio.preload = 'metadata';
+audio.preload = 'auto';
 audio.style.display = 'none';
 let streamRetried = false;
 let wantsPlayback = false;
@@ -439,6 +439,17 @@ function useEngine(youtube) {
   if (!audio.__musicboxListeners) { audio.__musicboxListeners = true; setupAudioListeners(); }
   audio.volume = state.isMuted ? 0 : state.volume;
   paintInlineVideo(state.videoDockOpen);
+}
+
+function prewarmYouTubeEngine() {
+  if (verificationMode || !navigator.onLine) return;
+  if (!youtubeEngine) {
+    youtubeEngine = document.createElement('yt-media');
+    youtubeEngine.classList.add('yt-media-hidden');
+  }
+  const host = document.getElementById('player-video-surface');
+  if (host && !youtubeEngine.isConnected) host.append(youtubeEngine);
+  youtubeEngine.prewarm?.();
 }
 
 // Pasa la canción actual al reproductor de YouTube desde el mismo segundo.
@@ -488,11 +499,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("sidebar-toggle-btn").title = "Expandir panel";
   }
 
+  // Gestión de Sesión / Login inmediata antes de abrir IndexedDB para evitar parpadeo del Inicio.
+  checkAuthSession();
+
   // Base de datos IndexedDB
   await storage.init();
-
-  // Gestión de Sesión / Login (Desktop Main.qml:800-810)
-  checkAuthSession();
 
   // Service Worker
   if (!verificationMode && "serviceWorker" in navigator) {
@@ -505,10 +516,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   setupAudioListeners();
-  // Si el servidor ya sabe que YouTube lo bloquea, la primera canción va directo al reproductor de YouTube.
+  // Si el servidor ya sabe que YouTube lo bloquea, la primera canción va directo al reproductor de YouTube
+  // y precalentamos el iframe en segundo plano para evitar los 4-7 s de arranque en frío.
   fetch(apiUrl("api/health")).then(response => response.json())
     .then(health => {
-      if (health.stream_blocked) serverStreamBlockedUntil = Date.now() + SERVER_STREAM_RETRY_MS;
+      if (health.stream_blocked) {
+        serverStreamBlockedUntil = Date.now() + SERVER_STREAM_RETRY_MS;
+        prewarmYouTubeEngine();
+      } else if (!verificationMode && navigator.onLine) {
+        const idle = window.requestIdleCallback || (fn => setTimeout(fn, 1500));
+        idle(() => window.prewarmYouTubeApi?.());
+      }
       setWebDownloadsEnabled(health.downloads_enabled === true && !health.stream_blocked);
       if (health.server_time_ms) window.MusicBoxConnect?.syncServerTime?.(health.server_time_ms);
     })
@@ -595,11 +613,16 @@ async function acceptFirebaseUser(fbUser, welcome = false) {
     authenticated: true,
     signedInAt: sessionStartedAt(fbUser)
   };
+  const prevUid = state.user?.uid || 'guest';
   state.user = user;
   localStorage.setItem("musicbox_user", JSON.stringify(user));
+  if (prevUid !== user.uid) invalidateHomeCache();
   checkAuthSession();
   if (welcome) showToast(`Bienvenido, ${user.name}`);
   await syncWithFirestore(user.uid);
+  if (prevUid !== user.uid && state.activeView === "home" && !state.searchQuery) {
+    void loadHomeData({ force: true, background: true });
+  }
 }
 
 function triggerCloudResyncIfNeeded(force = false) {
@@ -676,6 +699,7 @@ function checkAuthSession() {
     photo.src = state.user.photo;
   }
 
+  document.documentElement.classList.toggle("auth-required", !state.user);
   if (!state.user) {
     loginOverlay.style.display = "flex";
   } else {
@@ -1661,6 +1685,7 @@ async function playTrack(track, fromQueue = false, forceLocal = false) {
   audio.play().catch(error => {
     if (generation === playbackGeneration && error.name === "NotAllowedError") showToast("Pulsa Reproducir para iniciar el audio.");
   });
+  window.musicboxSession?.warmNextInQueue?.();
   if (offlineTrack?.lyrics) {
     state.lyrics = offlineTrack.lyrics.lines || [];
     renderLyrics(offlineTrack.lyrics);
@@ -2122,12 +2147,153 @@ function updateActiveLyric(currentMs) {
 // Vistas Principales (Inicio, Mi Música, Descargas, Historial)
 // ==========================================================================
 
-// --- Vista: Inicio (Desktop Calque) ---
+// --- Vista: Inicio (Desktop Calque + caché instantánea entre pestañas) ---
+const HOME_CACHE_TTL_MS = 15 * 60 * 1000;
 let homeRecommendationRetries = 0;
+let homeViewCache = null;
+let homeFetchInFlight = null;
+
+function homeCacheAccount() {
+  return state.user?.uid || "guest";
+}
+
+function homeCacheStorageKey(account = homeCacheAccount()) {
+  return `musicbox_home_cache:${verificationMode ? "verification:" : ""}${account}`;
+}
+
+function invalidateHomeCache() {
+  homeViewCache = null;
+}
+
+function getHomeCache(account = homeCacheAccount()) {
+  if (homeViewCache && homeViewCache.account === account) return homeViewCache;
+  try {
+    const raw = localStorage.getItem(homeCacheStorageKey(account));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.account === account && (Array.isArray(parsed.songs) || Array.isArray(parsed.mixes))) {
+      homeViewCache = parsed;
+      return homeViewCache;
+    }
+  } catch {}
+  return null;
+}
+
+function saveHomeCache(payload) {
+  homeViewCache = payload;
+  try {
+    const slimTrack = (t) => t ? ({
+      id: t.id, title: t.title || "", artist: t.artist || t.channel || t.subtitle || "",
+      album: t.album || "", duration: Number(t.duration) || 0, thumbnail: t.thumbnail || "",
+      url: t.url || "", kind: t.kind || "song"
+    }) : null;
+    const serializable = {
+      account: payload.account,
+      fetchedAt: payload.fetchedAt,
+      personalized: Boolean(payload.personalized),
+      artists: (payload.artists || []).slice(0, 12),
+      songs: (payload.songs || []).slice(0, 24).map(slimTrack).filter(Boolean),
+      mixes: (payload.mixes || []).map((mix) => ({
+        key: mix.key,
+        eyebrow: mix.eyebrow,
+        title: mix.title,
+        artist: mix.artist || "",
+        description: mix.description || "",
+        week: mix.week,
+        tracks: (mix.tracks || []).slice(0, 50).map(slimTrack).filter(Boolean)
+      }))
+    };
+    localStorage.setItem(homeCacheStorageKey(payload.account), JSON.stringify(serializable));
+  } catch {}
+}
+
+function renderHomePinned(homeContent, playlists) {
+  if (!homeContent?.isConnected || state.searchQuery) return;
+  const pinnedList = (playlists || []).filter(p => p.pinned);
+  const sig = pinnedList.map(p => `${p.id}:${p.name}:${p.tracks?.[0]?.thumbnail || ""}`).join("|");
+  const existing = homeContent.querySelector(".pinned-playlists");
+  if (existing && existing.dataset.sig === sig) return;
+  existing?.remove();
+  if (!pinnedList.length) return;
+  const pinned = document.createElement("div");
+  pinned.className = "pinned-playlists";
+  pinned.dataset.sig = sig;
+  pinnedList.forEach(pl => {
+    const button = actionButton(pl.name, "", () => loadPlaylistView(pl), "pill-btn");
+    button.innerHTML = `<img src="${escapeHTML(pl.tracks?.[0]?.thumbnail || "icons/playlist.svg")}" alt=""><span>${escapeHTML(pl.name)}</span>`;
+    pinned.append(button);
+  });
+  homeContent.prepend(pinned);
+}
+
+function renderHomeRecent(recentTracks) {
+  const recentSection = document.getElementById("section-recent");
+  const recentRow = document.getElementById("recent-row");
+  if (!recentSection || !recentRow) return;
+  if (!recentTracks || !recentTracks.length) {
+    recentSection.style.display = "none";
+    recentRow.dataset.sig = "";
+    return;
+  }
+  const sig = recentTracks.map(t => `${t.id}:${t.title}`).join("|");
+  recentSection.style.display = "block";
+  if (recentRow.dataset.sig === sig) return;
+  recentRow.dataset.sig = sig;
+  recentRow.replaceChildren(...recentTracks.map(track => createRecentMiniCard(track)));
+}
+
+async function readHomeLocalSnapshot() {
+  const [playlists, recentTracks, listening, libraryPair, offline] = await Promise.all([
+    storage.getAllPlaylists(),
+    storage.getRecentHistory(12),
+    storage.getRecentHistory(100),
+    storage.readLibrary(),
+    storage.getAllOfflineTracks()
+  ]);
+  const [savedLists, favorites] = libraryPair;
+  const ownedTracks = [...savedLists.flatMap(playlist => playlist.tracks || []), ...favorites, ...offline];
+  const top = [...new Map([...listening, ...ownedTracks].filter(track => track?.id).map(track => [track.id, track])).values()]
+    .map(track => ({ track, plays: webTrackPlays(track) })).filter(row => row.plays > 0)
+    .sort((a, b) => b.plays - a.plays).slice(0, 30).map(row => row.track);
+  const familiar = [
+    { key: "most-played", eyebrow: "Vuelve a escuchar", title: "Tus más escuchadas", description: "Lo que más reproduces", tracks: top },
+    { key: "favorites", eyebrow: "Vuelve a escuchar", title: "Favoritos", description: "Las canciones que marcaste", tracks: favorites }
+  ];
+  return { playlists, recentTracks, listening, savedLists, favorites, offline, ownedTracks, top, familiar };
+}
+
+function applyCachedHome(homeContent, cached, local = null) {
+  if (!homeContent?.isConnected || state.searchQuery || !cached) return;
+  const familiar = local?.familiar || cached.familiar || [];
+  let mixes = cached.mixes || [];
+  if (local) {
+    renderHomePinned(homeContent, local.playlists);
+    renderHomeRecent(local.recentTracks);
+    const exclusions = [...local.ownedTracks, ...local.listening];
+    mixes = mixes.map(mix => mix.week !== undefined
+      ? { ...mix, tracks: MusicBoxCore.discoveryTracks(mix.tracks || [], exclusions, 24) }
+      : mix);
+  }
+  renderHomeMixes(homeContent, mixes, familiar);
+  const subtitle = document.querySelector("#section-for-you .home-section-subtitle");
+  if (subtitle) subtitle.textContent = cached.personalized ? "Según lo que escuchas" : "Para empezar a descubrir";
+  renderHomeArtists(Array.isArray(cached.artists) ? cached.artists : []);
+  let songs = Array.isArray(cached.songs) ? cached.songs : [];
+  if (local) {
+    const owned = new Set(local.savedLists.flatMap(p => (p.tracks || []).map(t => t?.id)).filter(Boolean));
+    songs = songs.filter(song => !owned.has(song?.id));
+  }
+  renderHomeForYou(songs);
+}
+
 async function loadHomeView() {
   homeRecommendationRetries = 0;
   state.activeView = "home";
   updateActiveNavButton("home");
+
+  const account = homeCacheAccount();
+  const cached = !state.searchQuery ? getHomeCache(account) : null;
+  const hasWarmCache = Boolean(cached && ((cached.songs || []).length || (cached.artists || []).length || (cached.mixes || []).length));
 
   const container = document.getElementById("main-content");
   container.innerHTML = `
@@ -2163,7 +2329,7 @@ async function loadHomeView() {
           </div>
         </div>
         <div class="artists-scroll-row" id="artists-row">
-          ${Array(8).fill('<div class="artist-bubble skeleton" style="height:140px;"></div>').join("")}
+          ${hasWarmCache ? "" : Array(8).fill('<div class="artist-bubble skeleton" style="height:140px;"></div>').join("")}
         </div>
       </div>
 
@@ -2171,14 +2337,14 @@ async function loadHomeView() {
         <div class="home-section-header">
           <div class="home-section-title-wrap">
             <span class="home-section-title">Para ti</span>
-            <span class="home-section-subtitle">Para empezar a descubrir</span>
+            <span class="home-section-subtitle">${cached?.personalized ? "Según lo que escuchas" : "Para empezar a descubrir"}</span>
           </div>
           <button class="icon-btn" id="refresh-recommendations-btn" title="Actualizar">
             <img src="icons/refresh.svg" alt="Actualizar">
           </button>
         </div>
         <div class="for-you-grid" id="for-you-grid">
-          ${Array(12).fill('<div class="for-you-card skeleton"></div>').join("")}
+          ${hasWarmCache ? "" : Array(12).fill('<div class="for-you-card skeleton"></div>').join("")}
         </div>
       </div>
 
@@ -2188,7 +2354,7 @@ async function loadHomeView() {
             <span class="home-section-title">Escuchadas recientemente</span>
           </div>
         </div>
-        <div class="artists-scroll-row" id="recent-row"></div>
+        <div class="recent-grid" id="recent-row"></div>
       </div>
     </div>
   `;
@@ -2197,206 +2363,452 @@ async function loadHomeView() {
 
   if (state.searchQuery && state.searchQuery.trim().length >= 2) {
     performSearch(state.searchQuery, state.searchFilter);
-  } else {
-    loadHomeData();
+    return;
   }
+
+  const homeContent = document.getElementById("home-dynamic-content");
+  if (hasWarmCache) {
+    // Pintado instantáneo al volver de otra pestaña o al reabrir: cero esqueletos y cero parpadeos.
+    applyCachedHome(homeContent, cached);
+    const local = await readHomeLocalSnapshot();
+    if (!homeContent?.isConnected || state.searchQuery || homeCacheAccount() !== account) return;
+    cached.familiar = local.familiar;
+    applyCachedHome(homeContent, cached, local);
+    const age = Date.now() - (cached.fetchedAt || 0);
+    const weekChanged = (cached.mixes || []).some(m => m.week !== undefined && m.week !== MusicBoxCore.mixWeek(Date.now()));
+    if (age < HOME_CACHE_TTL_MS && !weekChanged) return;
+    void loadHomeData({ force: true, background: true });
+    return;
+  }
+
+  loadHomeData({ force: true, background: false });
 }
 
-async function loadHomeData() {
-  const homeContent = document.getElementById('home-dynamic-content');
-  const playlists = await storage.getAllPlaylists();
-  if (homeContent?.isConnected && !state.searchQuery) {
-    homeContent.querySelector('.pinned-playlists')?.remove();
-    const pinned = document.createElement('div'); pinned.className = 'pinned-playlists';
-    playlists.filter(p => p.pinned).forEach(pl => {
-      const button = actionButton(pl.name, '', () => loadPlaylistView(pl), 'pill-btn');
-      button.innerHTML = `<img src="${escapeHTML(pl.tracks?.[0]?.thumbnail || 'icons/playlist.svg')}" alt=""><span>${escapeHTML(pl.name)}</span>`;
-      pinned.append(button);
-    });
-    if (pinned.children.length) homeContent.prepend(pinned);
-  }
-  const recentTracks = await storage.getRecentHistory(10);
-  const listening = await storage.getRecentHistory(100);
-  const [savedLists, favorites] = await storage.readLibrary();
-  const offline = await storage.getAllOfflineTracks();
-  const ownedTracks = [...savedLists.flatMap(playlist => playlist.tracks || []), ...favorites, ...offline];
-  const account = state.user?.uid || 'guest';
-  const top = [...new Map([...listening, ...ownedTracks].filter(track => track?.id).map(track => [track.id, track])).values()]
-    .map(track => ({track, plays: webTrackPlays(track)})).filter(row => row.plays > 0)
-    .sort((a, b) => b.plays - a.plays).slice(0, 30).map(row => row.track);
-  const familiar = [
-    { title: 'Tus más escuchadas', description: 'Lo que más reproduces', tracks: top },
-    { title: 'Favoritos', description: 'Las canciones que marcaste', tracks: favorites }
-  ];
-  if (homeContent?.isConnected && !state.searchQuery) renderHomeMixes(homeContent, [], familiar);
-  const recentSection = document.getElementById("section-recent");
-  const recentRow = document.getElementById("recent-row");
+async function loadHomeData(options = {}) {
+  const { force = false, background = false } = options || {};
+  const homeContent = document.getElementById("home-dynamic-content");
+  const account = homeCacheAccount();
+  const cached = getHomeCache(account);
+  const local = await readHomeLocalSnapshot();
+  if (!homeContent?.isConnected || state.searchQuery || homeCacheAccount() !== account) return;
 
-  if (recentSection && recentRow && recentTracks.length > 0) {
-    recentSection.style.display = "block";
-    recentRow.innerHTML = "";
-    recentTracks.forEach((track) => {
-      recentRow.appendChild(createRecentMiniCard(track));
-    });
-  }
+  renderHomePinned(homeContent, local.playlists);
+  renderHomeRecent(local.recentTracks);
 
-  try {
-    const resp = await fetch(apiUrl("api/recommendations"));
-    if (!resp.ok) throw new Error('Recommendations unavailable');
-    const data = await resp.json();
-    if (!homeContent?.isConnected || state.searchQuery) return;
-    const seeds = [...new Map([...top, ...recentTracks, ...favorites].filter(t => /^[A-Za-z0-9_-]{11}$/.test(t.id || ''))
-      .map(t => [t.id, t])).values()].slice(0, 4);
-    let batches = [];
-    if (seeds.length && navigator.onLine) {
-      batches = await Promise.all(seeds.map(t => fetch(apiUrl(`api/related/${t.id}?count=30`)).then(r => r.ok ? r.json() : []).catch(() => [])));
-      const seen = new Set(seeds.map(t => t.id));
-      const personal = batches.flat().filter(t => {
-        if (!t?.id || seen.has(t.id) || t.kind === 'video' || (t.duration || 0) > 600) return false;
-        seen.add(t.id); return true;
-      }).slice(0, 20);
-      if (personal.length) {
-        data.songs = personal;
-        const subtitle = document.querySelector('#section-for-you .home-section-subtitle');
-        if (subtitle) subtitle.textContent = 'Según lo que escuchas';
-      }
-    }
-    if (!homeContent?.isConnected || state.searchQuery || (state.user?.uid || 'guest') !== account) return;
-    const mixArtists = new Set();
-    const quick = batches.map((tracks, index) => {
-      const seed = seeds[index];
-      const artist = String(seed.artist || '').split(/,|&| feat\.? | ft\.? /i)[0].trim();
-      const label = artist || seed.title;
-      if (mixArtists.has(label.toLowerCase())) return null;
-      mixArtists.add(label.toLowerCase());
-      return {
-        title: `Mix de ${label}`,
-        artist,
-        description: 'Canciones parecidas',
-        tracks: MusicBoxCore.discoveryTracks([seed, ...tracks], [], 50)
-      };
-    }).filter(mix => mix && mix.tracks.length >= 3).slice(0, 4);
-    const week = MusicBoxCore.mixWeek(Date.now());
-    const key = `musicbox_weekly:${verificationMode ? 'verification:' : ''}${account}`;
-    let saved;
-    try { saved = JSON.parse(localStorage.getItem(key)); } catch {}
-    const exclusions = [...ownedTracks, ...listening];
-    if (saved?.week !== week || !Array.isArray(saved.tracks)) {
-      const pool = MusicBoxCore.discoveryTracks(batches.flat(), exclusions, 90);
-      const start = pool.length ? week * 13 % pool.length : 0;
-      const tracks = [...pool.slice(start), ...pool.slice(0, start)].slice(0, 24);
-      saved = {week, tracks};
-      if (tracks.length) {
-        try { localStorage.setItem(key, JSON.stringify(saved)); } catch {}
-      }
-    }
-    const weekly = MusicBoxCore.discoveryTracks(saved.tracks, exclusions, 24);
-    renderHomeMixes(homeContent, [{title: 'Tu mix semanal', description: 'Descubrimientos nuevos cada lunes', tracks: weekly, week}, ...quick], familiar);
-    // Las recomendaciones no repiten canciones que ya están en alguna playlist de la cuenta.
-    const owned = new Set();
-    try { for (const playlist of await storage.getAllPlaylists()) for (const item of playlist.tracks || []) if (item?.id) owned.add(item.id); } catch {}
-    if (Array.isArray(data.songs)) data.songs = data.songs.filter((song) => !owned.has(song?.id));
-    if (!homeContent?.isConnected || state.searchQuery) return;
-    state.cachedRecommendations = data;
-    // Un resultado casi vacío suele ser una respuesta incompleta (p. ej. justo tras iniciar sesión): se reintenta solo.
-    if ((data.songs || []).length < 6 && homeRecommendationRetries < 2 && navigator.onLine) {
-      homeRecommendationRetries++;
-      setTimeout(() => { if (homeContent?.isConnected && !state.searchQuery) loadHomeData(); }, 3500);
-    }
-
-    renderHomeArtists(Array.isArray(data?.artists) ? data.artists : []);
-    renderHomeForYou(Array.isArray(data?.songs) ? data.songs : (Array.isArray(data) ? data : []));
+  const isFresh = cached && (Date.now() - (cached.fetchedAt || 0)) < HOME_CACHE_TTL_MS
+    && !(cached.mixes || []).some(m => m.week !== undefined && m.week !== MusicBoxCore.mixWeek(Date.now()));
+  if (!force && isFresh) {
+    cached.familiar = local.familiar;
+    applyCachedHome(homeContent, cached, local);
     return true;
-  } catch (err) {
-    console.error("Error al cargar recomendaciones:", err);
-    const grid = document.getElementById('for-you-grid');
-    if (grid) {
-      grid.replaceChildren(document.createTextNode('No se pudieron cargar las recomendaciones. '), actionButton('Reintentar', '', loadHomeData, 'pill-btn'));
-      document.getElementById('artists-row')?.replaceChildren();
-    }
-    return false;
   }
+
+  // En arranque frío sin mixes cacheados mostramos los locales (Vuelve a escuchar) solo si ya hay algo sin desplazar mixes previos.
+  if (!background && !cached?.mixes?.length) {
+    const savedWeeklyKey = `musicbox_weekly:${verificationMode ? "verification:" : ""}${account}`;
+    let savedWeekly = null;
+    try { savedWeekly = JSON.parse(localStorage.getItem(savedWeeklyKey)); } catch {}
+    const week = MusicBoxCore.mixWeek(Date.now());
+    const preMixes = [];
+    if (savedWeekly?.week === week && Array.isArray(savedWeekly.tracks)) {
+      const weekly = MusicBoxCore.discoveryTracks(savedWeekly.tracks, [...local.ownedTracks, ...local.listening], 24);
+      if (weekly.length) preMixes.push({ key: "weekly", eyebrow: "Hecho para ti", title: "Tu mix semanal", description: "Descubrimientos nuevos cada lunes", tracks: weekly, week });
+    }
+    renderHomeMixes(homeContent, preMixes, local.familiar);
+  }
+
+  const seeds = [...new Map([...local.top, ...local.recentTracks, ...local.favorites]
+    .filter(t => /^[A-Za-z0-9_-]{11}$/.test(t.id || ""))
+    .map(t => [t.id, t])).values()].slice(0, 4);
+
+  if (homeFetchInFlight && homeFetchInFlight.account === account && !force) {
+    return homeFetchInFlight.promise;
+  }
+
+  const work = (async () => {
+    try {
+      // Paralelizamos recomendaciones + relacionadas por semilla (antes iban en cascada).
+      const recPromise = fetch(apiUrl("api/recommendations")).then(r => {
+        if (!r.ok) throw new Error("Recommendations unavailable");
+        return r.json();
+      });
+      const relatedPromise = (seeds.length && navigator.onLine)
+        ? Promise.all(seeds.map(t => fetch(apiUrl(`api/related/${t.id}?count=30`)).then(r => r.ok ? r.json() : []).catch(() => [])))
+        : Promise.resolve([]);
+
+      const [data, batches] = await Promise.all([recPromise, relatedPromise]);
+      if (!homeContent?.isConnected || state.searchQuery || homeCacheAccount() !== account) return false;
+
+      let personalized = false;
+      if (seeds.length && batches.length) {
+        const seen = new Set(seeds.map(t => t.id));
+        const personal = batches.flat().filter(t => {
+          if (!t?.id || seen.has(t.id) || t.kind === "video" || (t.duration || 0) > 600) return false;
+          seen.add(t.id);
+          return true;
+        }).slice(0, 20);
+        if (personal.length) {
+          data.songs = personal;
+          personalized = true;
+        }
+      }
+
+      const mixArtists = new Set();
+      const quick = batches.map((tracks, index) => {
+        const seed = seeds[index];
+        const artist = String(seed.artist || "").split(/,|&| feat\.? | ft\.? /i)[0].trim();
+        const label = artist || seed.title;
+        if (mixArtists.has(label.toLowerCase())) return null;
+        mixArtists.add(label.toLowerCase());
+        return {
+          key: `quick:${seed.id}`,
+          eyebrow: "Mixes rápidos",
+          title: `Mix de ${label}`,
+          artist,
+          description: "Canciones parecidas",
+          tracks: MusicBoxCore.discoveryTracks([seed, ...tracks], [], 50)
+        };
+      }).filter(mix => mix && mix.tracks.length >= 3).slice(0, 4);
+
+      const week = MusicBoxCore.mixWeek(Date.now());
+      const key = `musicbox_weekly:${verificationMode ? "verification:" : ""}${account}`;
+      let saved;
+      try { saved = JSON.parse(localStorage.getItem(key)); } catch {}
+      const exclusions = [...local.ownedTracks, ...local.listening];
+      if (saved?.week !== week || !Array.isArray(saved.tracks)) {
+        const pool = MusicBoxCore.discoveryTracks(batches.flat(), exclusions, 90);
+        const start = pool.length ? week * 13 % pool.length : 0;
+        const tracks = [...pool.slice(start), ...pool.slice(0, start)].slice(0, 24);
+        saved = { week, tracks };
+        if (tracks.length) {
+          try { localStorage.setItem(key, JSON.stringify(saved)); } catch {}
+        }
+      }
+      const weekly = MusicBoxCore.discoveryTracks(saved.tracks || [], exclusions, 24);
+      const mixes = [
+        { key: "weekly", eyebrow: "Hecho para ti", title: "Tu mix semanal", description: "Descubrimientos nuevos cada lunes", tracks: weekly, week },
+        ...quick
+      ];
+
+      // Las recomendaciones no repiten canciones que ya están en alguna playlist de la cuenta.
+      const owned = new Set(local.savedLists.flatMap(p => (p.tracks || []).map(item => item?.id)).filter(Boolean));
+      const rawSongs = Array.isArray(data?.songs) ? data.songs : (Array.isArray(data) ? data : []);
+      const filteredSongs = rawSongs.filter(song => !owned.has(song?.id));
+      const artists = Array.isArray(data?.artists) ? data.artists : [];
+      if (!homeContent?.isConnected || state.searchQuery || homeCacheAccount() !== account) return false;
+
+      const cachePayload = {
+        account,
+        fetchedAt: Date.now(),
+        personalized,
+        artists,
+        songs: filteredSongs,
+        mixes,
+        familiar: local.familiar
+      };
+      saveHomeCache(cachePayload);
+      state.cachedRecommendations = { artists, songs: filteredSongs };
+
+      // Un resultado casi vacío suele ser una respuesta incompleta (p. ej. justo tras iniciar sesión): se reintenta solo.
+      if (filteredSongs.length < 6 && homeRecommendationRetries < 2 && navigator.onLine) {
+        homeRecommendationRetries++;
+        setTimeout(() => { if (homeContent?.isConnected && !state.searchQuery) loadHomeData({ force: true, background: true }); }, 3500);
+      }
+
+      const subtitle = document.querySelector("#section-for-you .home-section-subtitle");
+      if (subtitle) subtitle.textContent = personalized ? "Según lo que escuchas" : "Para empezar a descubrir";
+      renderHomeMixes(homeContent, mixes, local.familiar);
+      renderHomeArtists(artists);
+      renderHomeForYou(filteredSongs);
+      return true;
+    } catch (err) {
+      console.error("Error al cargar recomendaciones:", err);
+      if (!background) {
+        const grid = document.getElementById("for-you-grid");
+        if (grid) {
+          grid.replaceChildren(document.createTextNode("No se pudieron cargar las recomendaciones. "), actionButton("Reintentar", "", () => loadHomeData({ force: true }), "pill-btn"));
+          document.getElementById("artists-row")?.replaceChildren();
+        }
+      }
+      return false;
+    } finally {
+      if (homeFetchInFlight?.promise === work) homeFetchInFlight = null;
+    }
+  })();
+
+  homeFetchInFlight = { account, promise: work };
+  return work;
+}
+
+function mixDisplayTitle(mix) {
+  const tr = text => typeof window.translateText === "function" ? window.translateText(text) : text;
+  return mix.artist ? tr("Mix de {artist}").replace("{artist}", mix.artist) : tr(mix.title || "");
+}
+
+function mixDisplayDescription(mix) {
+  const tr = text => typeof window.translateText === "function" ? window.translateText(text) : text;
+  return mix.artist ? tr("{artist} y artistas similares").replace("{artist}", mix.artist) : tr(mix.description || "");
+}
+
+function buildMixArtworkElement(tracks, extraClass = "") {
+  const cover = document.createElement("span");
+  cover.className = `home-mix-cover${extraClass ? " " + extraClass : ""}`;
+  const thumbs = [...new Set((tracks || []).map(track => track?.thumbnail).filter(Boolean))].slice(0, 4);
+  if (thumbs.length >= 4) cover.classList.add("is-collage");
+  for (const src of thumbs.length >= 4 ? thumbs : thumbs.slice(0, 1)) {
+    const image = document.createElement("img");
+    image.src = src;
+    image.alt = "";
+    image.loading = "lazy";
+    image.addEventListener("error", () => image.remove(), { once: true });
+    cover.append(image);
+  }
+  return cover;
+}
+
+async function resolveMixTracks(mix) {
+  let tracks = Array.isArray(mix?.tracks) ? mix.tracks.slice() : [];
+  if (mix?.week !== undefined) {
+    if (mix.week !== MusicBoxCore.mixWeek(Date.now())) {
+      void loadHomeData({ force: true, background: true });
+      return [];
+    }
+    const [playlists, favorites] = await storage.readLibrary();
+    const offline = await storage.getAllOfflineTracks();
+    tracks = MusicBoxCore.discoveryTracks(tracks, [...playlists.flatMap(p => p.tracks || []), ...favorites, ...offline], 24);
+  } else if (mix?.key === "favorites") {
+    const favorites = await storage.getAllFavorites();
+    favorites.sort((a, b) => (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER));
+    tracks = favorites;
+  }
+  return tracks;
+}
+
+async function playMixCollection(mix, startIndex = 0, { shuffle = false } = {}) {
+  const tracks = await resolveMixTracks(mix);
+  if (!tracks.length) return;
+  const title = mixDisplayTitle(mix);
+  const sourceObj = { id: `mix:${mix.key || title}`, name: title, kind: "mix", tracks };
+  if (typeof playbackSource !== "undefined") playbackSource = sourceObj;
+  if (window.MusicBoxConnect?.isControllingRemote()) {
+    const idx = shuffle ? Math.floor(Math.random() * tracks.length) : Math.max(0, Math.min(startIndex, tracks.length - 1));
+    if (window.MusicBoxConnect.handleRemotePlayTrack(tracks[idx], tracks, idx, { shuffle, sourceType: "mix", sourceName: title })) return;
+  }
+  const idx = shuffle ? Math.floor(Math.random() * tracks.length) : Math.max(0, Math.min(startIndex, tracks.length - 1));
+  const first = setPlaybackQueue(tracks, idx, { forceShuffle: shuffle, respectShuffle: !shuffle });
+  if (first) playTrack(first, true, true);
 }
 
 function renderHomeMixes(home, mixes, familiar) {
-  const host = home.querySelector('#home-mixes');
+  const host = home.querySelector("#home-mixes");
   if (!host) return;
-  host.replaceChildren();
   const groups = [
-    ['Hecho para ti', mixes.filter(mix => mix.week !== undefined)],
-    ['Mixes rápidos', mixes.filter(mix => mix.week === undefined)],
-    ['Vuelve a escuchar', familiar]
+    ["Hecho para ti", (mixes || []).filter(mix => mix.week !== undefined)],
+    ["Mixes rápidos", (mixes || []).filter(mix => mix.week === undefined)],
+    ["Vuelve a escuchar", familiar || []]
   ];
+  const signature = groups.map(([title, items]) => {
+    const avail = items.filter(m => m.tracks?.length);
+    return `${title}[${avail.map(m => `${m.key || m.title}:${m.tracks.length}:${m.tracks[0]?.id || ""}`).join(",")}]`;
+  }).join("||");
+  if (host.dataset.mixSignature === signature && host.childElementCount > 0) return;
+  host.dataset.mixSignature = signature;
+  host.replaceChildren();
+
+  const tr = text => typeof window.translateText === "function" ? window.translateText(text) : text;
   for (const [title, items] of groups) {
-    const available = items.filter(mix => mix.tracks.length);
+    const available = items.filter(mix => mix.tracks?.length);
     if (!available.length) continue;
-    const section = document.createElement('section');
-    section.className = 'home-section home-mix-section';
-    const heading = document.createElement('h2');
-    heading.className = 'home-section-title';
+    const section = document.createElement("section");
+    section.className = "home-section home-mix-section";
+    const heading = document.createElement("h2");
+    heading.className = "home-section-title";
     heading.textContent = title;
-    const row = document.createElement('div');
-    row.className = 'home-mix-row';
+    const row = document.createElement("div");
+    row.className = "home-mix-row";
     for (const mix of available) {
-      const button = actionButton(mix.title, '', async () => {
-        let tracks = mix.tracks;
-        if (mix.week !== undefined) {
-          if (mix.week !== MusicBoxCore.mixWeek(Date.now())) { void loadHomeData(); return; }
-          const [playlists, favorites] = await storage.readLibrary();
-          const offline = await storage.getAllOfflineTracks();
-          tracks = MusicBoxCore.discoveryTracks(tracks, [...playlists.flatMap(p => p.tracks || []), ...favorites, ...offline], 24);
+      const normalizedMix = { ...mix, eyebrow: mix.eyebrow || title };
+      const card = document.createElement("div");
+      card.className = "home-mix-card";
+      card.setAttribute("role", "button");
+      card.tabIndex = 0;
+      const openMix = () => { void loadMixView(normalizedMix); };
+      card.addEventListener("click", openMix);
+      card.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openMix();
         }
-        if (!host.isConnected || !tracks.length) return;
-        if (window.MusicBoxConnect?.isControllingRemote() &&
-            window.MusicBoxConnect.handleRemotePlayTrack(tracks[0], tracks, 0, {sourceType: 'search', sourceName: mix.title})) return;
-        const first = setPlaybackQueue(tracks);
-        if (first) playTrack(first, true, true);
-      }, 'home-mix-card');
-      const cover = document.createElement('span');
-      cover.className = 'home-mix-cover';
-      const thumbs = [...new Set(mix.tracks.map(track => track.thumbnail).filter(Boolean))].slice(0, 4);
-      if (thumbs.length >= 4) cover.classList.add('is-collage');
-      for (const src of thumbs.length >= 4 ? thumbs : thumbs.slice(0, 1)) {
-        const image = document.createElement('img');
-        image.src = src;
-        image.alt = '';
-        image.loading = 'lazy';
-        image.addEventListener('error', () => image.remove(), { once: true });
-        cover.append(image);
-      }
-      const play = document.createElement('span');
-      play.className = 'home-mix-play';
-      const icon = document.createElement('img');
-      icon.src = 'icons/play.svg';
-      icon.alt = '';
+      });
+
+      const cover = buildMixArtworkElement(normalizedMix.tracks);
+      const play = document.createElement("button");
+      play.type = "button";
+      play.className = "home-mix-play";
+      play.title = tr("Reproducir");
+      play.setAttribute("aria-label", `${tr("Reproducir")} ${mixDisplayTitle(normalizedMix)}`);
+      const icon = document.createElement("img");
+      icon.src = "icons/play.svg";
+      icon.alt = "";
       play.append(icon);
+      play.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void playMixCollection(normalizedMix, 0, { shuffle: false });
+      });
       cover.append(play);
-      const name = document.createElement('strong');
-      name.textContent = mix.title;
-      const details = document.createElement('small');
-      const tr = text => typeof window.translateText === 'function' ? window.translateText(text) : text;
-      const count = mix.tracks.length === 1 ? tr('1 canción') : tr('{count} canciones').replace('{count}', mix.tracks.length);
-      const description = mix.artist ? tr('{artist} y artistas similares').replace('{artist}', mix.artist) : tr(mix.description || '');
+
+      const name = document.createElement("strong");
+      name.textContent = mixDisplayTitle(normalizedMix);
+      const details = document.createElement("small");
+      const count = normalizedMix.tracks.length === 1
+        ? tr("1 canción")
+        : tr("{count} canciones").replace("{count}", normalizedMix.tracks.length);
+      const description = mixDisplayDescription(normalizedMix);
       details.textContent = description ? `${description} · ${count}` : count;
-      if (mix.artist) name.textContent = tr('Mix de {artist}').replace('{artist}', mix.artist);
-      button.replaceChildren(cover, name, details);
-      button.setAttribute('aria-label', `${mix.title}, ${count}`);
-      row.append(button);
+      card.replaceChildren(cover, name, details);
+      card.setAttribute("aria-label", `${mixDisplayTitle(normalizedMix)}, ${count}`);
+      row.append(card);
     }
     section.append(heading, row);
     host.append(section);
   }
 }
 
-function renderHomeArtists(artists) {
-  const row = document.getElementById("artists-row");
-  if (!row) return;
-  row.innerHTML = "";
-
-  if (!artists || artists.length === 0) {
-    document.getElementById("section-artists").style.display = "none";
+async function loadMixView(mix) {
+  if (!mix) return;
+  const tracks = await resolveMixTracks(mix);
+  if (!tracks.length) {
+    showToast("No hay canciones disponibles en esta lista.");
     return;
   }
+  state.activeView = "mix";
+  updateActiveNavButton("home");
+
+  const tr = text => typeof window.translateText === "function" ? window.translateText(text) : text;
+  const title = mixDisplayTitle(mix);
+  const description = mixDisplayDescription(mix);
+  const eyebrow = tr(mix.eyebrow || (mix.week !== undefined ? "Hecho para ti" : "Mixes rápidos"));
+  const countText = tracks.length === 1
+    ? tr("1 canción")
+    : tr("{count} canciones").replace("{count}", tracks.length);
+  const totalSeconds = tracks.reduce((sum, t) => sum + (Number(t?.duration) || 0), 0);
+  const totalMinutes = Math.round(totalSeconds / 60);
+  const durationText = totalMinutes >= 60
+    ? `${Math.floor(totalMinutes / 60)} h ${totalMinutes % 60} min`
+    : (totalMinutes > 0 ? `${totalMinutes} min` : "");
+  const metaText = [description, countText, durationText].filter(Boolean).join(" · ");
+  const canSave = mix.key !== "favorites";
+
+  const container = document.getElementById("main-content");
+  container.innerHTML = `
+    <article class="artist-profile mix-page" id="mix-detail-page">
+      <button class="icon-btn artist-profile-back" id="mix-back-btn" title="Volver" aria-label="Volver">
+        <img src="icons/back.svg" alt="Volver">
+      </button>
+      <div class="mix-page-header">
+        <div id="mix-cover-slot"></div>
+        <div class="artist-header-info">
+          <div class="mix-page-eyebrow">${escapeHTML(eyebrow)}</div>
+          <h1 class="artist-header-name" id="mix-page-title">${escapeHTML(title)}</h1>
+          <div class="artist-header-subs" id="mix-page-meta">${escapeHTML(metaText)}</div>
+          <div class="mix-page-actions">
+            <button type="button" class="pill-btn-accent" id="mix-play-btn">
+              <img src="icons/play.svg" style="width:16px;height:16px;filter:brightness(0) invert(1);" alt="">
+              <span>Reproducir</span>
+            </button>
+            <button type="button" class="pill-btn" id="mix-shuffle-btn">
+              <img src="icons/shuffle.svg" alt="">
+              <span>Aleatorio</span>
+            </button>
+            ${canSave ? `<button type="button" class="pill-btn" id="mix-save-btn">
+              <img src="icons/playlist.svg" alt="">
+              <span>Guardar como playlist</span>
+            </button>` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="tracks-list" id="mix-tracks-list"></div>
+    </article>
+  `;
+  container.scrollTop = 0;
+
+  const coverSlot = container.querySelector("#mix-cover-slot");
+  coverSlot?.replaceWith(buildMixArtworkElement(tracks, "mix-page-cover"));
+
+  const resolvedMix = { ...mix, tracks };
+  container.querySelector("#mix-back-btn")?.addEventListener("click", () => {
+    void loadHomeView();
+  });
+  container.querySelector("#mix-play-btn")?.addEventListener("click", () => {
+    void playMixCollection(resolvedMix, 0, { shuffle: false });
+  });
+  container.querySelector("#mix-shuffle-btn")?.addEventListener("click", () => {
+    void playMixCollection(resolvedMix, 0, { shuffle: true });
+  });
+  const saveBtn = container.querySelector("#mix-save-btn");
+  if (saveBtn) {
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true;
+      try {
+        const existing = await storage.getAllPlaylists();
+        const usedNames = new Set(existing.map(p => String(p.name || "").toLowerCase()));
+        let targetName = title;
+        let suffix = 2;
+        while (usedNames.has(targetName.toLowerCase())) {
+          targetName = `${title} (${suffix++})`;
+        }
+        const now = Date.now();
+        const entryAddedAt = Object.fromEntries(tracks.map((t, idx) => [MusicBoxCore.entryKey(t.id), now + idx]));
+        await storage.savePlaylist({
+          id: "pl_" + crypto.randomUUID().slice(0, 10),
+          name: targetName,
+          description: description || "",
+          tracks: tracks.map(t => ({ ...t })),
+          entryAddedAt,
+          order: existing.length,
+          createdAt: now
+        });
+        saveBtn.querySelector("span").textContent = tr("Guardada como playlist");
+        showToast(tr("Playlist «{name}» guardada").replace("{name}", targetName));
+      } catch {
+        saveBtn.disabled = false;
+        showToast("No se pudo guardar la playlist.");
+      }
+    });
+  }
+
+  const list = container.querySelector("#mix-tracks-list");
+  if (list) {
+    const rows = tracks.map((track, idx) => {
+      const row = createTrackRow(track);
+      row.addEventListener("click", (event) => {
+        if (event.target.closest(".row-actions")) return;
+        event.stopImmediatePropagation();
+        void playMixCollection(resolvedMix, idx, { shuffle: false });
+      }, true);
+      return row;
+    });
+    list.replaceChildren(...rows);
+  }
+}
+window.loadMixView = loadMixView;
+
+function renderHomeArtists(artists) {
+  const section = document.getElementById("section-artists");
+  const row = document.getElementById("artists-row");
+  if (!row) return;
+
+  if (!artists || artists.length === 0) {
+    if (section) section.style.display = "none";
+    row.dataset.sig = "";
+    row.innerHTML = "";
+    return;
+  }
+  if (section) section.style.display = "";
+  const sig = artists.map(a => `${a.browse_id || ""}:${a.name || ""}:${a.photo || ""}`).join("|");
+  if (row.dataset.sig === sig && row.childElementCount > 0) return;
+  row.dataset.sig = sig;
+  row.innerHTML = "";
 
   artists.forEach((art) => {
     const bubble = document.createElement("div");
@@ -2426,12 +2838,17 @@ function renderHomeArtists(artists) {
 function renderHomeForYou(songs) {
   const grid = document.getElementById("for-you-grid");
   if (!grid) return;
-  grid.innerHTML = "";
 
   if (!Array.isArray(songs) || songs.length === 0) {
+    grid.dataset.sig = "";
     grid.innerHTML = `<div style="color:var(--text-muted);grid-column:1/-1;">No hay canciones recomendadas en este momento.</div>`;
     return;
   }
+
+  const sig = songs.map(t => `${t.id || ""}:${t.title || ""}`).join("|");
+  if (grid.dataset.sig === sig && grid.childElementCount > 0) return;
+  grid.dataset.sig = sig;
+  grid.innerHTML = "";
 
   songs.forEach((track) => {
     grid.appendChild(createForYouCard(track));
@@ -2497,18 +2914,63 @@ function createForYouCard(track) {
 }
 
 function createRecentMiniCard(track) {
-  const el = document.createElement("div");
-  el.className = "album-card";
-  el.style.width = "140px";
-  el.style.minWidth = "140px";
-  el.style.height = "180px";
-  el.innerHTML = `
-    <img src="${escapeHTML(track.thumbnail)}" class="album-cover" style="width:124px;height:124px;" loading="lazy" />
-    <div class="album-title">${escapeHTML(track.title)}</div>
-    <div class="album-subtitle">${escapeHTML(track.artist)}</div>
+  const card = document.createElement("div");
+  card.className = "for-you-card recent-card";
+  if (track?.id) card.setAttribute("data-track-id", track.id);
+  const activeTrack = window.MusicBoxConnect?.getDisplayTrack?.() || state.currentTrack;
+  if (activeTrack && activeTrack.id === track?.id) {
+    card.classList.add("playing");
+  }
+
+  const artistText = track.artist || track.channel || track.subtitle || "";
+  card.innerHTML = `
+    <div class="for-you-cover-wrap recent-cover-wrap">
+      <img src="${escapeHTML(track.thumbnail || 'icons/music.svg')}" class="for-you-cover" loading="lazy" alt="${escapeHTML(track.title || '')}" />
+      <span class="recent-play-badge" aria-hidden="true">
+        <img src="icons/play.svg" alt="" />
+      </span>
+    </div>
+    <div class="for-you-title">${escapeHTML(track.title || '')}</div>
+    <div class="for-you-artist">${escapeHTML(artistText)}</div>
+    <div class="for-you-actions">
+      <button type="button" class="icon-btn fav-btn" title="Favorito" aria-label="Favorito">
+        <img src="icons/heart.svg" alt="Favorito" />
+      </button>
+      <button type="button" class="icon-btn more-btn" title="Más opciones" aria-label="Más opciones">
+        <img src="icons/more.svg" alt="Opciones" />
+      </button>
+    </div>
   `;
-  el.addEventListener("click", () => playTrack(track));
-  return el;
+
+  card.querySelector(".for-you-cover")?.addEventListener("error", (e) => {
+    e.currentTarget.src = "icons/music.svg";
+  }, { once: true });
+
+  card.addEventListener("click", (e) => {
+    if (e.target.closest(".for-you-actions")) return;
+    playTrack(track);
+  });
+
+  const favBtn = card.querySelector(".fav-btn");
+  if (favBtn && track?.id) {
+    storage.isFavorite(track.id).then((isFav) => {
+      if (isFav) favBtn.querySelector("img").src = "icons/heart_filled.svg";
+    });
+    favBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const isNowFav = await storage.toggleFavorite(track);
+      favBtn.querySelector("img").src = isNowFav ? "icons/heart_filled.svg" : "icons/heart.svg";
+      showToast(isNowFav ? "Guardado en Favoritos" : "Eliminado de Favoritos");
+    });
+  }
+
+  const moreBtn = card.querySelector(".more-btn");
+  moreBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openTrackContextMenu(e, track);
+  });
+
+  return card;
 }
 
 // --- Búsqueda en Inicio ---
@@ -2572,7 +3034,7 @@ function setupHomeSearchListeners() {
 
   const refreshBtn = document.getElementById("refresh-recommendations-btn");
   if (refreshBtn) {
-    refreshBtn.addEventListener("click", () => runRefresh(refreshBtn, loadHomeData));
+    refreshBtn.addEventListener("click", () => runRefresh(refreshBtn, () => loadHomeData({ force: true, background: true })));
   }
 }
 

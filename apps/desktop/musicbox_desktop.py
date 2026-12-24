@@ -21,6 +21,7 @@ import waveform
 import hashlib
 import math
 import random
+from concurrent.futures import ThreadPoolExecutor
 import re
 import unicodedata
 import platform
@@ -162,6 +163,7 @@ class MusicBoxBridge(QObject):
     playlistLinkDetected = Signal(str)
     videoModeChanged = Signal()
     artistChanged = Signal()
+    mixChanged = Signal()
     artistPhotosChanged = Signal()
     _artistAvatarReady = Signal(str, object)
     _artistReady = Signal(object, int)
@@ -400,8 +402,9 @@ class MusicBoxBridge(QObject):
         self._player.mediaStatusChanged.connect(self._media_status)
         self._searchFinished.connect(self._apply_search)
         self._searchPageFinished.connect(self._apply_search_page)
-        self._artist_open = self._album_open = False
+        self._artist_open = self._album_open = self._mix_open = False
         self._artist, self._album, self._artist_all = {}, {}, []
+        self._mix, self._mix_saved = {}, False
         self._artist_loading = self._album_loading = self._artist_all_loading = self._artist_all_loaded = False
         self._artist_error = ""
         self._artist_gen = self._album_gen = 0
@@ -500,7 +503,8 @@ class MusicBoxBridge(QObject):
             threading.Thread(target=stream_prefetch.prune_cache, args=(STREAM_CACHE_DIR,), daemon=True).start()
             self._restore_playback_session()
             self._restore_library_cache()
-            self._home_loading = not self._library_all and not self._recent_paths
+            self._restore_for_you_cache()
+            self._home_loading = not self._library_all and not self._recent_paths and not self._for_you["songs"]
             if self._home_loading:
                 # Nunca se queda el esqueleto para siempre: sin red o sin música, a los 12 s se retira.
                 QTimer.singleShot(12000, self._finish_home_loading)
@@ -508,7 +512,7 @@ class MusicBoxBridge(QObject):
             if self._cloud.refresh_token:
                 threading.Thread(target=self._restore_session, daemon=True).start()
             QTimer.singleShot(4000, self.checkForUpdate)
-            QTimer.singleShot(2500, self.refreshForYou)
+            QTimer.singleShot(400 if not self._for_you["songs"] else 1800, lambda: self.refreshForYou(False))
 
     @Property("QVariantList", notify=searchResultsChanged)
     def searchResults(self):
@@ -752,8 +756,9 @@ class MusicBoxBridge(QObject):
     @Slot()
     def closeArtist(self):
         self._artist_gen += 1
-        self._artist_open = self._album_open = False
+        self._artist_open = self._album_open = self._mix_open = False
         self._artist, self._album, self._artist_all = {}, {}, []
+        self._mix, self._mix_saved = {}, False
         self._artist_all_loaded = self._artist_all_loading = self._artist_loading = False
         self.artistChanged.emit()
 
@@ -1039,42 +1044,157 @@ class MusicBoxBridge(QObject):
     def homeMixes(self):
         snapshot = self._weekly_mix_snapshot()
         weekly = self._weekly_mix_tracks(snapshot.get("tracks", [])) if snapshot.get("week") == mix_week(time.time()) else []
-        mixes = [{"key": "weekly", "title": i18n.tr("Tu mix semanal"),
-                  "description": i18n.tr("Descubrimientos nuevos cada lunes"), "tracks": weekly}]
+        mixes = [{"key": "weekly", "eyebrow": i18n.tr("Hecho para ti"), "title": i18n.tr("Tu mix semanal"),
+                  "description": i18n.tr("Descubrimientos nuevos cada lunes"), "tracks": weekly, "canSave": True}]
         if self._for_you.get("owner") == self._weekly_mix_key():
-            mixes.extend(dict(mix, title=i18n.tr("Mix de %1").replace("%1", mix.get("artist") or mix["seed"]),
+            mixes.extend(dict(mix, eyebrow=i18n.tr("Mixes rápidos"),
+                              title=i18n.tr("Mix de %1").replace("%1", mix.get("artist") or mix["seed"]),
                               description=i18n.tr("%1 y artistas similares").replace("%1", mix["artist"])
                               if mix.get("artist") else i18n.tr("Canciones parecidas"),
-                              tracks=self._decorate_tracks([dict(row) for row in mix["tracks"]]))
+                              tracks=self._decorate_tracks([dict(row) for row in mix["tracks"]]),
+                              canSave=True)
                          for mix in self._for_you.get("mixes", []))
         favorites = self._resolve_playlist_keys(list(dict.fromkeys([*self._playlists.get("Favoritos", []), *sorted(self._favorites)])))
         candidates = {self._id_of(row) or row.get("path"): row
                       for row in [*self.recentPlayed, *self._online_tracks.values(), *self._library_all]}
         played = [(self._clicks(self._row_keys(row)), row) for row in candidates.values()]
         top = [row for count, row in sorted(played, key=lambda item: -item[0]) if count > 0][:30]
-        mixes.extend([{"key": "most-played", "title": i18n.tr("Tus más escuchadas"),
-                       "description": i18n.tr("Lo que más reproduces"), "tracks": top},
-                      {"key": "favorites", "title": i18n.tr("Favoritos"),
-                       "description": i18n.tr("Las canciones que marcaste"), "tracks": favorites}])
+        mixes.extend([{"key": "most-played", "eyebrow": i18n.tr("Vuelve a escuchar"), "title": i18n.tr("Tus más escuchadas"),
+                       "description": i18n.tr("Lo que más reproduces"), "tracks": top, "canSave": True},
+                      {"key": "favorites", "eyebrow": i18n.tr("Vuelve a escuchar"), "title": i18n.tr("Favoritos"),
+                       "description": i18n.tr("Las canciones que marcaste"), "tracks": favorites, "canSave": False}])
         return [mix for mix in mixes if mix["tracks"]]
+
+    @Property(bool, notify=mixChanged)
+    def mixOpen(self): return getattr(self, "_mix_open", False)
+
+    @Property(str, notify=mixChanged)
+    def mixKey(self): return getattr(self, "_mix", {}).get("key", "")
+
+    @Property(str, notify=mixChanged)
+    def mixEyebrow(self): return getattr(self, "_mix", {}).get("eyebrow", "")
+
+    @Property(str, notify=mixChanged)
+    def mixTitle(self): return getattr(self, "_mix", {}).get("title", "")
+
+    @Property(str, notify=mixChanged)
+    def mixDescription(self): return getattr(self, "_mix", {}).get("description", "")
+
+    @Property("QVariantList", notify=mixChanged)
+    def mixTracks(self): return getattr(self, "_mix", {}).get("tracks", [])
+
+    @Property(bool, notify=mixChanged)
+    def mixCanSave(self): return bool(getattr(self, "_mix", {}).get("canSave", False))
+
+    @Property(bool, notify=mixChanged)
+    def mixSaved(self): return bool(getattr(self, "_mix_saved", False))
+
+    @Slot(str)
+    def openHomeMix(self, key):
+        found = next((mix for mix in self.homeMixes if mix["key"] == key), None)
+        if not found or not found.get("tracks"):
+            return
+        self._artist_open = self._album_open = False
+        self._mix = dict(found, tracks=self._decorate_tracks([dict(row) for row in found["tracks"]]))
+        self._mix_open = True
+        self._mix_saved = False
+        self.artistChanged.emit()
+        self.mixChanged.emit()
+
+    @Slot()
+    def closeMix(self):
+        if not getattr(self, "_mix_open", False):
+            return
+        self._mix_open = False
+        self._mix = {}
+        self._mix_saved = False
+        self.mixChanged.emit()
 
     @Slot(str)
     def playHomeMix(self, key):
-        tracks = next((mix["tracks"] for mix in self.homeMixes if mix["key"] == key), [])
+        self.playHomeMixFrom(key, 0, False)
+
+    @Slot(str, int, bool)
+    def playHomeMixFrom(self, key, index=0, shuffle=False):
+        found = next((mix for mix in self.homeMixes if mix["key"] == key), None)
+        if not found and getattr(self, "_mix_open", False) and self._mix.get("key") == key:
+            found = self._mix
+        tracks = (found or {}).get("tracks") or []
         queue = [row for row in tracks if row.get("path") or row.get("url")]
         if not queue:
             return
+        title = (found or {}).get("title", "")
+        idx = max(0, min(int(index), len(queue) - 1))
+        if shuffle and len(queue) > 1:
+            idx = random.randrange(len(queue))
         if self._connect and self._connect.is_controlling_remote():
             remote = [self._connect_track_dict(row) for row in queue]
-            if self._connect.play_track_on_remote(remote[0], remote, 0, "search", ""):
+            if self._connect.play_track_on_remote(remote[idx], remote, idx, "search", title):
                 return
         if self._connect:
             self._connect.claim_local_playback()
         self._playback_failures = set()
-        self._playback_origin = ("", "")
+        self._playback_origin = ("playlist", title) if title else ("", "")
         self._queue_artist = ""
-        self._queue, self._queue_index = queue, 0
-        self._start_queue_track(queue[0])
+        if shuffle:
+            self._shuffle = True
+            self._queue_original = list(queue)
+            picked = queue[idx]
+            rest = [row for i, row in enumerate(queue) if i != idx]
+            random.shuffle(rest)
+            self._queue, self._queue_index = [picked, *rest], 0
+            self.playerChanged.emit()
+        else:
+            self._queue, self._queue_index = queue, idx
+        self._start_queue_track(self._queue[self._queue_index])
+
+    @Slot(str)
+    def saveHomeMixAsPlaylist(self, key):
+        found = next((mix for mix in self.homeMixes if mix["key"] == key), None)
+        if not found and getattr(self, "_mix_open", False) and self._mix.get("key") == key:
+            found = self._mix
+        if not found or found.get("key") == "favorites":
+            return
+        tracks = [row for row in (found.get("tracks") or []) if row.get("path") or row.get("id") or row.get("url")]
+        if not tracks:
+            return
+        base_name = (found.get("title") or i18n.tr("Mix")).strip()
+        name = base_name
+        suffix = 2
+        existing_lower = {k.lower() for k in self._playlists}
+        while name.lower() in existing_lower or name == "Favoritos":
+            name = f"{base_name} ({suffix})"
+            suffix += 1
+        entries = []
+        now_ms = int(time.time() * 1000)
+        dates = {}
+        for idx, row in enumerate(tracks):
+            vid = self._id_of(row)
+            if row.get("path") and os.path.isfile(row["path"]):
+                entry_key = row["path"]
+            elif vid:
+                entry_key = f"youtube:{vid}"
+                self._online_tracks[entry_key] = dict(row, id=vid, url=row.get("url") or self._watch_url(vid))
+            else:
+                continue
+            if entry_key not in entries:
+                entries.append(entry_key)
+                dates[entry_key] = now_ms + idx
+        if not entries:
+            return
+        self._playlist_order = self._ordered_playlist_names() + [name]
+        self._playlists[name] = entries
+        if hasattr(self, "_playlist_dates"):
+            self._playlist_dates[name] = dates
+        if found.get("description") and hasattr(self, "_playlist_descriptions"):
+            self._playlist_descriptions[name] = found["description"]
+        self._save_playlists()
+        self.playlistsChanged.emit()
+        self._schedule_cloud_save()
+        if getattr(self, "_mix_open", False) and self._mix.get("key") == key:
+            self._mix_saved = True
+            self.mixChanged.emit()
+        self._show_notice(i18n.tr("Playlist «{name}» guardada", name=name), kind="info")
 
     @Property(bool, notify=homeLoadingChanged)
     def homeLoading(self):
@@ -1337,9 +1457,41 @@ class MusicBoxBridge(QObject):
             self._artist_avatar_retry[key] = time.monotonic() + 60
         self.artistPhotosChanged.emit()
 
+    def _restore_for_you_cache(self):
+        """Pinta recomendaciones y mixes guardados desde el primer cuadro al abrir la app (sin parpadeo)."""
+        cached = self._recommender.last_known()
+        if not cached:
+            return
+        owned = self._playlist_video_ids()
+        songs = []
+        for item in cached.get("songs", []):
+            item = dict(item)
+            video_id = item.get("id", "")
+            if video_id in owned:
+                continue
+            self._mark_local(item, video_id)
+            item["favorite"] = bool(f"youtube:{video_id}" in self._favorites or item.get("url", "") in self._favorites)
+            songs.append(item)
+        artists = []
+        for entry in cached.get("artists", []):
+            if isinstance(entry, dict):
+                artists.append(dict(entry))
+            else:
+                key = ytmusic.normalize(entry)
+                known = self._artist_directory.get(key)
+                artists.append(dict(known) if known else {"name": str(entry), "browseId": "", "photo": ""})
+        self._for_you = {
+            "songs": songs,
+            "artists": artists,
+            "mode": cached.get("mode", ""),
+            "owner": self._weekly_mix_key(),
+            "mixes": cached.get("mixes", []),
+        }
+
     @Slot()
-    def refreshForYou(self):
-        """Recalcula "Para ti". Solo ocurre al abrir la app y al pulsar el botón de actualizar."""
+    @Slot(bool)
+    def refreshForYou(self, fresh=True):
+        """Recalcula "Para ti". Con fresh=False reutiliza caché vigente al arrancar; con True fuerza actualización."""
         self._for_you_generation += 1
         generation = self._for_you_generation
         self._for_you_loading = True
@@ -1351,12 +1503,20 @@ class MusicBoxBridge(QObject):
 
         def worker():
             try:
-                outcome = dict(self._recommender.compute(self._clicks_stats, known_ids, known_titles, queries, fresh=True))
+                outcome = dict(self._recommender.compute(self._clicks_stats, known_ids, known_titles, queries, fresh=bool(fresh)))
                 outcome["owner"] = owner
-                outcome["artists"] = [self._resolve_artist(name) for name in outcome.get("artists", [])]
+                names = list(outcome.get("artists", []))
+                if len(names) > 1:
+                    with ThreadPoolExecutor(max_workers=min(4, len(names))) as pool:
+                        outcome["artists"] = list(pool.map(self._resolve_artist, names))
+                else:
+                    outcome["artists"] = [self._resolve_artist(name) for name in names]
             except Exception:
                 outcome = {"songs": [], "artists": [], "mode": "offline"}
-            self._forYouReady.emit(outcome, generation)
+            try:
+                self._forYouReady.emit(outcome, generation)
+            except RuntimeError:
+                pass  # La ventana pudo cerrarse mientras terminaba la consulta.
 
         threading.Thread(target=worker, daemon=True).start()
 

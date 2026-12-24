@@ -56,7 +56,13 @@ Object.assign(MUSICBOX_EN, {
   '{artist} y artistas similares':'{artist} and similar artists',
   'Mix de {artist}':'{artist} Mix',
   '1 canción':'1 song',
-  '{count} canciones':'{count} songs'
+  '{count} canciones':'{count} songs',
+  'Guardar como playlist':'Save as playlist',
+  'Guardada como playlist':'Saved as playlist',
+  'Playlist «{name}» guardada':'Saved “{name}” as playlist',
+  'Reproducir mix':'Play mix',
+  'Mix':'Mix',
+  'Lista inteligente':'Smart list'
 });
 window.translateText = function(text) {
   const lang = typeof state !== 'undefined' ? (state.language === 'auto' ? (navigator.language || 'es').slice(0, 2) : state.language) : 'es';
@@ -78,7 +84,8 @@ window.musicboxTranslate = function(root, language) {
     for (const attr of ['placeholder','title','aria-label']) {
       const value = el.getAttribute(attr); if (!value) continue;
       const key = 'i18n' + attr.replaceAll('-','');
-      const original = el.dataset[key] || value;
+      let original = el.dataset[key];
+      if (!original || (value !== original && value !== MUSICBOX_EN[original])) original = value;
       if (el.dataset[key] !== original) el.dataset[key] = original;
       const next = language === 'en' ? MUSICBOX_EN[original] || original : original;
       if (value !== next) el.setAttribute(attr,next);

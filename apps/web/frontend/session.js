@@ -66,6 +66,7 @@
       const duration = state.currentTrack.duration || 0;
       updateProgress(resume.position, duration);
       document.body.classList.add('has-track');
+      warmTrack(state.currentTrack);
     }
     restoreView(saved.view, saved.scroll);
   }
@@ -105,22 +106,33 @@
     return nativePlay.apply(this, arguments);
   };
 
-  // La siguiente canción se resuelve en el servidor mientras suena la actual: al llegar a ella empieza sin esperar.
+  // La siguiente canción (y la canción restaurada) se resuelven en el servidor antes de sonar: empieza casi al instante.
   const warmed = new Set();
-  setInterval(async () => {
-    if (!state.isPlaying || !navigator.onLine || state.queue.length < 2 || serverStreamBlocked()) return;
+  async function warmTrack(track) {
+    if (!track?.id || !navigator.onLine || serverStreamBlocked()) return;
+    if (warmed.has(track.id) || String(track.id).startsWith('local:') || !/^[A-Za-z0-9_-]{11}$/.test(track.id)) return;
+    warmed.add(track.id);
+    if (warmed.size > 200) warmed.delete(warmed.values().next().value);
+    try {
+      if (!(await storage.getOfflineTrack(track.id))?.audioBlob) {
+        fetch(apiUrl(`api/stream/${track.id}`), { method: 'HEAD', headers: { Range: 'bytes=0-1' } }).catch(() => {});
+      }
+    } catch {}
+  }
+  function warmNextInQueue() {
+    if (!navigator.onLine || state.queue.length < 2 || serverStreamBlocked()) return;
     const index = state.queueIndex + 1 < state.queue.length ? state.queueIndex + 1 : state.repeatMode === 'all' ? 0 : -1;
     const next = state.queue[index];
-    if (!next || warmed.has(next.id) || String(next.id).startsWith('local:') || !/^[A-Za-z0-9_-]{11}$/.test(next.id)) return;
-    warmed.add(next.id);
-    if (warmed.size > 200) warmed.delete(warmed.values().next().value);
-    try { if (!(await storage.getOfflineTrack(next.id))?.audioBlob) fetch(apiUrl(`api/stream/${next.id}`), { headers: { Range: 'bytes=0-1' } }).catch(() => {}); } catch {}
+    if (next) void warmTrack(next);
+  }
+  setInterval(() => {
+    if (state.isPlaying) warmNextInQueue();
   }, 3000);
 
   setInterval(save, 4000);
   window.addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
-  window.musicboxSession = { save, restore, pendingPosition: () => resumePending() ? resume.position : null };
+  window.musicboxSession = { save, restore, warmTrack, warmNextInQueue, pendingPosition: () => resumePending() ? resume.position : null };
 
   const start = () => setTimeout(restore, 400);
   if (document.readyState === 'complete') start(); else window.addEventListener('load', start);

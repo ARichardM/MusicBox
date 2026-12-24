@@ -24,6 +24,14 @@ public class SearchRenderingTest {
     @Test public void repeatedHomeRefreshFinishesPendingRecentAndLibraryCards() throws Exception {
         try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup().visible()) {
             MainActivity activity = controller.get();
+            // Drenar el temporizador del splash de arranque (1450 ms) y sus refrescos iniciales antes de probar render*.
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2000));
+            Field initialUiSettled = MainActivity.class.getDeclaredField("initialUiSettled");
+            initialUiSettled.setAccessible(true);
+            initialUiSettled.setBoolean(activity, false);
+            Field discoveryGeneration = MainActivity.class.getDeclaredField("discoveryGeneration");
+            discoveryGeneration.setAccessible(true);
+            discoveryGeneration.setInt(activity, discoveryGeneration.getInt(activity) + 100);
             java.util.List<cl.arichard.descargador.model.Song> songs = java.util.Arrays.asList(
                     new cl.arichard.descargador.model.Song(1, "Primera", "Prueba", "", 180000, "/fixture/first.wav", "Prueba", 0),
                     new cl.arichard.descargador.model.Song(2, "Segunda", "Prueba", "", 180000, "/fixture/second.wav", "Prueba", 0));
@@ -33,21 +41,34 @@ public class SearchRenderingTest {
                 generation.setAccessible(true);
                 Method render = MainActivity.class.getDeclaredMethod("render" + kind, java.util.List.class);
                 render.setAccessible(true);
-                generation.setInt(activity, 1);
+                generation.setInt(activity, generation.getInt(activity) + 10);
                 render.invoke(activity, songs);
                 // Otro resultado idéntico llega antes de que se creen las tarjetas diferidas.
-                generation.setInt(activity, 2);
+                generation.setInt(activity, generation.getInt(activity) + 10);
                 render.invoke(activity, songs);
                 org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
                 android.widget.LinearLayout cards = activity.findViewById(kind.equals("RecentPlays")
                         ? R.id.layoutRecentPlaysCards : R.id.layoutTopLibraryList);
-                assertEquals(kind, 2, cards.getChildCount());
-                generation.setInt(activity, 3);
+                int renderedCount = kind.equals("RecentPlays")
+                        ? countTaggedViews(cards, "recentPlayCard") : cards.getChildCount();
+                assertEquals(kind, 2, renderedCount);
+                generation.setInt(activity, generation.getInt(activity) + 10);
                 render.invoke(activity, songs);
                 org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
-                assertEquals("Sin duplicados al refrescar " + kind, 2, cards.getChildCount());
+                int renderedAfter = kind.equals("RecentPlays")
+                        ? countTaggedViews(cards, "recentPlayCard") : cards.getChildCount();
+                assertEquals("Sin duplicados al refrescar " + kind, 2, renderedAfter);
             }
         }
+    }
+
+    private static int countTaggedViews(View root, String tag) {
+        int count = tag.equals(root.getTag()) ? 1 : 0;
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) count += countTaggedViews(group.getChildAt(i), tag);
+        }
+        return count;
     }
 
     private MainUiState state(MainActivity activity) throws Exception {

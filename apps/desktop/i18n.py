@@ -420,6 +420,13 @@ EN = {
 
 from i18n_downloads import EXTRA as _EXTRA
 EN.update(_EXTRA)
+EN.update({
+    "Guardar como playlist": "Save as playlist",
+    "Guardada como playlist": "Saved as playlist",
+    "Playlist «{name}» guardada": "Saved “{name}” as playlist",
+    "Reproducir mix": "Play mix",
+    "Mix": "Mix",
+})
 
 _language = "es"
 

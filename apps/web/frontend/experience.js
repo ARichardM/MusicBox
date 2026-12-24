@@ -47,7 +47,7 @@ function renderTrackList(list,tracks,create=createTrackRow) {
 let playbackKind='Canciones';
 /* "Reproduciendo desde": the folder, playlist or list the queue came from (same labels as the app). */
 function rememberPlaybackSource(){
-  playbackKind=playbackSource?(playbackSource.kind==='folder'?'Carpeta':'Playlist'):state.activeView==='history'?'Historial':state.activeView==='library'?'Canciones':'Búsqueda de YouTube';
+  playbackKind=playbackSource?(playbackSource.kind==='folder'?'Carpeta':playbackSource.kind==='mix'?'Mix':'Playlist'):state.activeView==='history'?'Historial':state.activeView==='library'?'Canciones':'Búsqueda de YouTube';
 }
 async function switchWebPlaylist(collection){
   if(!collection)return;
@@ -179,6 +179,7 @@ function paintPlaybackSource(){
     const typeMap={
       playlist:'Playlist',
       folder:'Carpeta',
+      mix:'Mix',
       album:'Álbum',
       artist:'Artista',
       history:'Historial',

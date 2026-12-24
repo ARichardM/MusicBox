@@ -40,7 +40,36 @@ public class ArtistActivity extends AppearanceActivity {
     public static final String EXTRA_ID = "artist_id", EXTRA_NAME = "artist_name", EXTRA_PHOTO = "artist_photo";
     public static final String EXTRA_ALBUM_ID = "album_id", EXTRA_PLAYLIST_ID = "playlist_id",
             EXTRA_COLLECTION_TITLE = "collection_title", EXTRA_COLLECTION_SUBTITLE = "collection_subtitle",
-            EXTRA_COLLECTION_THUMB = "collection_thumb";
+            EXTRA_COLLECTION_THUMB = "collection_thumb", EXTRA_MIX_MODE = "mix_mode";
+
+    public static final class MixPayload {
+        public final String key;
+        public final String eyebrow;
+        public final String title;
+        public final String description;
+        public final boolean canSave;
+        public final List<cl.arichard.descargador.model.Song> songs;
+
+        public MixPayload(String key, String eyebrow, String title, String description, boolean canSave,
+                          List<cl.arichard.descargador.model.Song> songs) {
+            this.key = key == null ? "" : key;
+            this.eyebrow = eyebrow == null ? "" : eyebrow;
+            this.title = title == null ? "" : title;
+            this.description = description == null ? "" : description;
+            this.canSave = canSave;
+            this.songs = songs == null ? java.util.Collections.emptyList() : new java.util.ArrayList<>(songs);
+        }
+    }
+
+    private static volatile MixPayload pendingMix;
+
+    public static void openMix(android.content.Context context, MixPayload payload) {
+        if (context == null || payload == null || payload.songs.isEmpty()) return;
+        pendingMix = payload;
+        android.content.Intent intent = new android.content.Intent(context, ArtistActivity.class);
+        intent.putExtra(EXTRA_MIX_MODE, true);
+        context.startActivity(intent);
+    }
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout content;
@@ -73,12 +102,15 @@ public class ArtistActivity extends AppearanceActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { back(); }
         });
+        boolean mixMode = getIntent().getBooleanExtra(EXTRA_MIX_MODE, false);
         String albumId = getIntent().getStringExtra(EXTRA_ALBUM_ID);
         String playlistId = getIntent().getStringExtra(EXTRA_PLAYLIST_ID);
         String colTitle = getIntent().getStringExtra(EXTRA_COLLECTION_TITLE);
         String colSub = getIntent().getStringExtra(EXTRA_COLLECTION_SUBTITLE);
         String colThumb = getIntent().getStringExtra(EXTRA_COLLECTION_THUMB);
-        if (albumId != null && !albumId.isEmpty()) {
+        if (mixMode && pendingMix != null) {
+            renderMix(pendingMix);
+        } else if (albumId != null && !albumId.isEmpty()) {
             loadAlbum(new YtMusicApi.Album(colTitle != null ? colTitle : "", albumId, colThumb != null ? colThumb : "", "", "album"));
         } else if (playlistId != null && !playlistId.isEmpty()) {
             loadOnlinePlaylist(playlistId, colTitle != null ? colTitle : "", colSub != null ? colSub : "", colThumb != null ? colThumb : "");
@@ -486,5 +518,179 @@ public class ArtistActivity extends AppearanceActivity {
         play.setOnClickListener(v -> play(loaded.tracks, 0));
         content.addView(play);
         addSongs(loaded.tracks);
+    }
+
+    // --- Mix y Listas inteligentes ---
+
+    private void renderMix(MixPayload mix) {
+        begin();
+        showingAlbum = true;
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(14), 0, dp(8));
+
+        CardView artCard = new CardView(this);
+        artCard.setRadius(dp(18));
+        artCard.setCardElevation(0f);
+        artCard.setCardBackgroundColor(AccentColors.getColor(this, R.color.bg_card));
+        cl.arichard.descargador.util.CoverCollageView collage = new cl.arichard.descargador.util.CoverCollageView(this, null);
+        collage.setSongs(mix.songs.subList(0, Math.min(mix.songs.size(), 12)));
+        artCard.addView(collage, new FrameLayout.LayoutParams(dp(132), dp(132)));
+        header.addView(artCard, new LinearLayout.LayoutParams(dp(132), dp(132)));
+
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(dp(16), 0, 0, 0);
+        if (!mix.eyebrow.isEmpty()) {
+            TextView eyebrow = label(mix.eyebrow.toUpperCase(java.util.Locale.getDefault()), 11, true, R.color.accent);
+            eyebrow.setLetterSpacing(0.08f);
+            words.addView(eyebrow);
+        }
+        TextView name = label(mix.title, 22, true, R.color.text_primary);
+        name.setTag("mixPageTitle");
+        name.setMaxLines(3);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(name);
+
+        String countText = mix.songs.size() + Tr.t(mix.songs.size() == 1 ? " canción" : " canciones");
+        long totalMs = 0;
+        for (cl.arichard.descargador.model.Song s : mix.songs) totalMs += Math.max(0L, s.getDuration());
+        long totalMin = Math.round(totalMs / 60000.0);
+        String durationText = totalMin >= 60 ? (totalMin / 60) + " h " + (totalMin % 60) + " min"
+                : (totalMin > 0 ? totalMin + " min" : "");
+        StringBuilder meta = new StringBuilder();
+        if (!mix.description.isEmpty()) meta.append(mix.description).append(" · ");
+        meta.append(countText);
+        if (!durationText.isEmpty()) meta.append(" · ").append(durationText);
+        TextView metaView = label(meta.toString(), 13, false, R.color.text_secondary);
+        metaView.setPadding(0, dp(4), 0, 0);
+        words.addView(metaView);
+
+        header.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
+        content.addView(header);
+        animateIn(header, 0);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setPadding(0, dp(8), 0, dp(4));
+        TextView playBtn = pill(Tr.t("Reproducir"), true);
+        playBtn.setTag("mixPlayButton");
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        playLp.setMarginEnd(dp(8));
+        playBtn.setLayoutParams(playLp);
+        playBtn.setOnClickListener(v -> playMixSongs(mix, 0, false));
+        actions.addView(playBtn);
+
+        if (mix.songs.size() > 1) {
+            TextView shuffleBtn = pill(Tr.t("Aleatorio"), false);
+            shuffleBtn.setTag("mixShuffleButton");
+            LinearLayout.LayoutParams shufLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            shuffleBtn.setLayoutParams(shufLp);
+            shuffleBtn.setOnClickListener(v -> playMixSongs(mix, 0, true));
+            actions.addView(shuffleBtn);
+        }
+        content.addView(actions);
+
+        if (mix.canSave) {
+            TextView saveBtn = pill(Tr.t("Guardar como playlist"), false);
+            saveBtn.setTag("mixSaveButton");
+            saveBtn.setOnClickListener(v -> saveMixAsPlaylist(mix, saveBtn));
+            content.addView(saveBtn);
+        }
+
+        for (int i = 0; i < mix.songs.size(); i++) {
+            content.addView(mixSongRow(mix, i));
+        }
+    }
+
+    private void playMixSongs(MixPayload mix, int index, boolean shuffle) {
+        if (mix.songs.isEmpty()) return;
+        List<cl.arichard.descargador.model.Song> queue = new java.util.ArrayList<>(mix.songs);
+        int start = Math.max(0, Math.min(index, queue.size() - 1));
+        if (shuffle && queue.size() > 1) {
+            java.util.Collections.shuffle(queue);
+            start = 0;
+        }
+        cl.arichard.descargador.data.DeviceConnectManager connect = cl.arichard.descargador.data.DeviceConnectManager.getInstance(this);
+        if (connect.isControllingRemote()) {
+            connect.playSong(queue.get(start), queue, "playlist", mix.title);
+        } else {
+            cl.arichard.descargador.player.PlayerManager pm = cl.arichard.descargador.player.PlayerManager.getInstance();
+            pm.setPlaybackSource("playlist", mix.title);
+            pm.playSong(queue.get(start), queue);
+        }
+        startActivity(new android.content.Intent(this, NowPlayingActivity.class));
+    }
+
+    private void saveMixAsPlaylist(MixPayload mix, TextView button) {
+        cl.arichard.descargador.data.PlaylistManager manager = cl.arichard.descargador.data.PlaylistManager.getInstance(this);
+        List<String> existing = manager.getPlaylistNames();
+        java.util.Set<String> lower = new java.util.HashSet<>();
+        for (String n : existing) lower.add(n.toLowerCase(java.util.Locale.ROOT));
+        String base = mix.title.isEmpty() ? Tr.t("Mix") : mix.title.trim();
+        String target = base;
+        int suffix = 2;
+        while (lower.contains(target.toLowerCase(java.util.Locale.ROOT)) || "favoritos".equalsIgnoreCase(target)) {
+            target = base + " (" + (suffix++) + ")";
+        }
+        if (!manager.createPlaylist(target)) return;
+        for (cl.arichard.descargador.model.Song song : mix.songs) {
+            manager.addSongToPlaylist(target, song);
+        }
+        button.setEnabled(false);
+        button.setAlpha(0.6f);
+        button.setText(Tr.t("Guardada como playlist"));
+        android.widget.Toast.makeText(this, Tr.f("Playlist «%s» guardada", target), android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private View mixSongRow(MixPayload mix, int index) {
+        cl.arichard.descargador.model.Song song = mix.songs.get(index);
+        LinearLayout row = new LinearLayout(this);
+        row.setTag("mixTrackRow");
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(7), 0, dp(7));
+        CardView art = new CardView(this);
+        art.setRadius(dp(10));
+        art.setCardElevation(0f);
+        art.setCardBackgroundColor(AccentColors.getColor(this, R.color.bg_card));
+        ImageView cover = new ImageView(this);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        art.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        String artUrl = song.getCoverPath();
+        if (artUrl != null && artUrl.startsWith("http")) ImageLoader.getInstance().load(artUrl, cover);
+        else cover.setImageResource(R.drawable.ic_music_note);
+        row.addView(art, new LinearLayout.LayoutParams(dp(52), dp(52)));
+
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(dp(12), 0, dp(8), 0);
+        TextView title = label(song.getTitle(), 15, true, R.color.text_primary);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(title);
+        String duration = VideoSearchSheet.durationLabel(Math.max(0, (int) (song.getDuration() / 1000L)));
+        String artist = song.getArtist() == null ? "" : song.getArtist();
+        TextView meta = label(artist + (duration.isEmpty() ? "" : (artist.isEmpty() ? "" : " · ") + duration), 12, false, R.color.text_secondary);
+        meta.setSingleLine(true);
+        meta.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(meta);
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        String ytId = song.getPath() != null && song.getPath().startsWith("youtube:")
+                ? song.getPath().substring("youtube:".length()) : "";
+        if (!ytId.isEmpty()) {
+            SearchResult result = new SearchResult(ytId, song.getTitle(), artist, Math.max(0L, song.getDuration() / 1000L),
+                    artUrl != null && artUrl.startsWith("http") ? artUrl : "",
+                    "https://www.youtube.com/watch?v=" + ytId);
+            TextView more = label("＋", 20, true, R.color.accent);
+            more.setGravity(Gravity.CENTER);
+            more.setContentDescription(Tr.t("Agregar a playlist"));
+            more.setOnClickListener(v -> OnlineTrackMenu.show(this, result, v));
+            SafeTap.install(more);
+            row.addView(more, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        }
+        row.setOnClickListener(v -> playMixSongs(mix, index, false));
+        SafeTap.installRowTap(row);
+        return row;
     }
 }

@@ -239,6 +239,24 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(response.status_code,502)
         self.assertIsNone(api.get_cached_stream('abcdefghijk'))
 
+    def test_related_endpoint_caches_results(self):
+        with patch.object(api.ytmusic, 'related', return_value=[{'id': 'bcdefghijkl', 'title': 'Rel'}]) as rel:
+            first = self.client.get('/api/related/abcdefghijk?count=30').json()
+            second = self.client.get('/api/related/abcdefghijk?count=30').json()
+        self.assertEqual(first, second)
+        self.assertEqual(rel.call_count, 1)
+
+    def test_redirected_stream_url_is_stored_in_cache(self):
+        api.store_cached_stream('abcdefghijk', 'https://rr2.googlevideo.com/initial', {})
+        upstream = MagicMock(status_code=206, url='https://rr3.googlevideo.com/final',
+                             headers={'content-type': 'audio/mp4', 'content-range': 'bytes 0-1/100', 'content-length': '2'})
+        upstream.aclose = AsyncMock()
+        client = MagicMock(send=AsyncMock(return_value=upstream), aclose=AsyncMock())
+        with patch.object(api.httpx, 'AsyncClient', return_value=client):
+            response = self.client.head('/api/stream/abcdefghijk', headers={'Range': 'bytes=0-1'})
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(api.get_cached_stream('abcdefghijk')[0], 'https://rr3.googlevideo.com/final')
+
     def test_downloads_disabled_by_default_and_enabled_via_env(self):
         api._provider_blocked_until = 0.0
         with patch.dict(os.environ, {'MUSICBOX_WEB_DOWNLOADS': ''}):
